@@ -302,6 +302,11 @@ LRESULT CALLBACK Application::windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
         self->updateInputCaptureBounds();
         return 0;
     case WM_KEYDOWN:
+        if (wParam == VK_F11)
+        {
+            self->toggleFullscreen();
+            return 0;
+        }
         if (wParam == 'G')
         {
             const bool newState = !self->renderer_.debugGradientEnabled();
@@ -335,6 +340,9 @@ LRESULT CALLBACK Application::windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
     case WM_INPUT_CAPTURE_SHOW_MENU:
         self->ignoreMenuHotkeyUntil_ = GetTickCount() + 250;
         self->showSettingsMenu();
+        return 0;
+    case WM_INPUT_CAPTURE_TOGGLE_FULLSCREEN:
+        self->toggleFullscreen();
         return 0;
     case WM_INPUT_CAPTURE_UPDATE_CLIP:
         self->inputCaptureManager_.applyCursorClip(wParam != 0);
@@ -745,6 +753,7 @@ void Application::applyInputCaptureSetting()
 {
     settings_.mouseAbsoluteMode = true;
     inputCaptureManager_.setAbsoluteMode(true);
+    inputCaptureManager_.setMouseYOffset(settings_.mouseYOffsetPixels);
     inputCaptureManager_.setEnabled(settings_.inputCaptureEnabled);
     if (menuHotkeyRegistered_)
     {
@@ -962,6 +971,13 @@ void Application::setVideoAspectMode(VideoAspectMode mode)
     requestImmediateRender();
 }
 
+void Application::setMouseYOffset(int pixels)
+{
+    settings_.mouseYOffsetPixels = pixels;
+    inputCaptureManager_.setMouseYOffset(pixels);
+    savePersistentSettings();
+}
+
 void Application::requestImmediateRender()
 {
     forceRender_.store(true, std::memory_order_release);
@@ -1091,14 +1107,18 @@ bool Application::classifyBridgeDevice(const SerialPortInfo& info, unsigned int*
                        friendlyLower.find("usb single serial") != std::string::npos ||
                        descLower.find("usb single serial") != std::string::npos;
 
-    if (!isEsp && !isAlt)
+    const bool isCp210x = hardwareMatch("vid_10c4", "pid_ea60") ||
+                          friendlyLower.find("cp210x") != std::string::npos ||
+                          descLower.find("cp210x") != std::string::npos;
+
+    if (!isEsp && !isAlt && !isCp210x)
     {
         return false;
     }
 
     if (outBaud)
     {
-        *outBaud = isAlt ? kBaudAlt : kBaudEsp;
+        *outBaud = isCp210x ? 3000000 : (isAlt ? kBaudAlt : kBaudEsp);
     }
     return true;
 }
@@ -1206,9 +1226,49 @@ void Application::updateWindowResizeMode()
     }
 }
 
+void Application::toggleFullscreen()
+{
+    if (!hwnd_)
+    {
+        return;
+    }
+
+    if (!isFullscreen_)
+    {
+        preFullscreenStyle_ = static_cast<DWORD>(GetWindowLongPtr(hwnd_, GWL_STYLE));
+        GetWindowRect(hwnd_, &preFullscreenRect_);
+
+        HMONITOR monitor = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        GetMonitorInfo(monitor, &mi);
+
+        const DWORD newStyle = (preFullscreenStyle_ & ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)) | WS_POPUP;
+        SetWindowLongPtr(hwnd_, GWL_STYLE, static_cast<LONG_PTR>(newStyle));
+        SetWindowPos(hwnd_, HWND_TOP,
+                     mi.rcMonitor.left, mi.rcMonitor.top,
+                     mi.rcMonitor.right - mi.rcMonitor.left,
+                     mi.rcMonitor.bottom - mi.rcMonitor.top,
+                     SWP_FRAMECHANGED | SWP_NOACTIVATE);
+        isFullscreen_ = true;
+    }
+    else
+    {
+        SetWindowLongPtr(hwnd_, GWL_STYLE, static_cast<LONG_PTR>(preFullscreenStyle_));
+        SetWindowPos(hwnd_, nullptr,
+                     preFullscreenRect_.left, preFullscreenRect_.top,
+                     preFullscreenRect_.right - preFullscreenRect_.left,
+                     preFullscreenRect_.bottom - preFullscreenRect_.top,
+                     SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER);
+        isFullscreen_ = false;
+    }
+
+    updateInputCaptureBounds();
+}
+
 bool Application::applyLockedWindowSize(MINMAXINFO* info) const
 {
-    if (!info || settings_.videoAllowResizing || !hwnd_ || lockedClientWidth_ <= 0 || lockedClientHeight_ <= 0)
+    if (!info || settings_.videoAllowResizing || !hwnd_ || lockedClientWidth_ <= 0 || lockedClientHeight_ <= 0 || isFullscreen_)
     {
         return false;
     }

@@ -194,6 +194,11 @@ void InputCaptureManager::setVideoViewport(const RECT& viewport, bool valid)
     videoBoundsValid_.store(valid, std::memory_order_release);
 }
 
+void InputCaptureManager::setMouseYOffset(int pixels)
+{
+    mouseYOffsetPixels_.store(pixels, std::memory_order_release);
+}
+
 bool InputCaptureManager::getVideoBounds(RECT& rect) const
 {
     if (!videoBoundsValid_.load(std::memory_order_acquire))
@@ -459,6 +464,16 @@ void InputCaptureManager::handleKeyboardEvent(WPARAM wParam, const KBDLLHOOKSTRU
         {
             return;
         }
+    }
+
+    if (vk == VK_F11 && keyDown && !injected)
+    {
+        HWND target = targetWindow_.load(std::memory_order_acquire);
+        if (target)
+        {
+            PostMessage(target, WM_INPUT_CAPTURE_TOGGLE_FULLSCREEN, 0, 0);
+        }
+        return;
     }
 
     updateModifierState(vk, data.scanCode, extended, keyDown);
@@ -911,10 +926,18 @@ bool InputCaptureManager::sendAbsoluteMouseState(POINT point, std::uint8_t butto
 
     constexpr std::uint16_t kAbsoluteMax = static_cast<std::uint16_t>(std::numeric_limits<short>::max()); // 32767
     const double normX = (targetW > 1) ? static_cast<double>(scaledX) / static_cast<double>(targetW - 1) : 0.0;
-    const double normY = (targetH > 1) ? static_cast<double>(scaledY) / static_cast<double>(targetH - 1) : 0.0;
+    double normY = (targetH > 1) ? static_cast<double>(scaledY) / static_cast<double>(targetH - 1) : 0.0;
+
+    // Apply linear Y correction: full correction at top (normY=0), zero at bottom (normY=1).
+    // mouseYOffsetPixels_ is the error at the top in remote screen pixels (positive = cursor lands below).
+    const int mouseYOffset = mouseYOffsetPixels_.load(std::memory_order_acquire);
+    if (mouseYOffset != 0 && targetH > 1)
+    {
+        normY -= static_cast<double>(mouseYOffset) * (1.0 - normY) / static_cast<double>(targetH);
+    }
 
     const std::uint16_t absX = static_cast<std::uint16_t>(std::clamp<long>(static_cast<long>(std::lround(normX * kAbsoluteMax)), 0, kAbsoluteMax));
-    const std::uint16_t absY = static_cast<std::uint16_t>(std::clamp<long>(static_cast<long>(std::lround(normY * kAbsoluteMax)), 0, kAbsoluteMax));
+    const std::uint16_t absY = static_cast<std::uint16_t>(std::clamp<long>(static_cast<long>(std::lround(normY * kAbsoluteMax)), 0L, static_cast<long>(kAbsoluteMax)));
 
     std::array<std::uint8_t, 7> report{};
     report[0] = static_cast<std::uint8_t>(buttons & 0x1F);

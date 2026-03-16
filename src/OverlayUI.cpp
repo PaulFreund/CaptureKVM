@@ -289,6 +289,16 @@ void OverlayUI::drawMenuWindow(Application& app)
         app.setInputCaptureEnabled(inputCapture);
     }
 
+    int mouseYOffset = app.settings().mouseYOffsetPixels;
+    if (ImGui::InputInt("Mouse Y Offset (px)", &mouseYOffset, 1, 5))
+    {
+        app.setMouseYOffset(mouseYOffset);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("Corrects a top-to-bottom Y gradient error.\nSet to the number of pixels the cursor lands below at the top of the screen.\nNo correction is applied at the bottom.");
+    }
+
     ImGui::Spacing();
 
     ImGui::TextUnformatted("Bridge Device");

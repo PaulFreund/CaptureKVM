@@ -61,6 +61,7 @@ private:
     RECT computeVideoViewport(const RECT& clientRect, bool& valid) const;
     bool uploadLatestFrame();
     void renderFrame(bool forcePresent);
+    void toggleFullscreen();
     void setAudioPlaybackEnabled(bool enabled);
     void setMicrophoneCaptureEnabled(bool enabled);
     void setInputCaptureEnabled(bool enabled);
@@ -70,6 +71,7 @@ private:
     void setVideoResolution(std::uint32_t width, std::uint32_t height);
     void setVideoAllowResizing(bool enabled);
     void setVideoAspectMode(VideoAspectMode mode);
+    void setMouseYOffset(int pixels);
     void requestImmediateRender();
     void processPendingSourceDimensions();
     void selectBridgeDevice(const SerialPortInfo& info, bool autoSelect);
@@ -113,4 +115,7 @@ private:
     int lockedClientWidth_ = 0;
     int lockedClientHeight_ = 0;
     std::atomic<bool> forceRender_{false};
+    bool isFullscreen_ = false;
+    RECT preFullscreenRect_{};
+    DWORD preFullscreenStyle_ = 0;
 };

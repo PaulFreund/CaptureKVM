@@ -172,6 +172,24 @@ namespace
         return false;
     }
 
+    bool tryParseInt(const std::string& content, const std::string& key, int& value)
+    {
+        const std::string raw = extractRawValue(content, key);
+        if (raw.empty())
+        {
+            return false;
+        }
+        try
+        {
+            value = std::stoi(raw);
+            return true;
+        }
+        catch (...)
+        {
+            return false;
+        }
+    }
+
     bool tryParseUInt(const std::string& content, const std::string& key, unsigned int& value)
     {
         const std::string raw = extractRawValue(content, key);
@@ -406,6 +424,7 @@ AppSettings SettingsManager::load()
             settings.videoAspectMode = legacyForceAspect ? VideoAspectMode::Maintain : VideoAspectMode::Stretch;
         }
     }
+    tryParseInt(content, "mouseYOffsetPixels", settings.mouseYOffsetPixels);
     parseMenuHotkey(content, settings.menuHotkey);
 
     const bool legacyMenuHotkey =
@@ -463,6 +482,7 @@ void SettingsManager::save(const AppSettings& settings) const
     file << "  \"videoPreferredHeight\": " << settings.videoPreferredHeight << ",\n";
     file << "  \"videoAllowResizing\": " << (settings.videoAllowResizing ? "true" : "false") << ",\n";
     file << "  \"videoAspectMode\": " << static_cast<unsigned int>(settings.videoAspectMode) << ",\n";
+    file << "  \"mouseYOffsetPixels\": " << settings.mouseYOffsetPixels << ",\n";
     file << "  \"menuHotkey\": {\n";
     file << "    \"virtualKey\": \"VK_0x";
     file << std::uppercase << std::hex << std::setw(2) << std::setfill('0') << settings.menuHotkey.virtualKey;
