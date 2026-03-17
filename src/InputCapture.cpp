@@ -991,6 +991,30 @@ std::uint8_t InputCaptureManager::translateVirtualKeyToUsage(UINT vk, UINT scanC
         return 0x27;
     }
 
+    // OEM symbol keys: use physical scan code → HID so the mapping is
+    // layout-independent. VK_OEM_* codes are character-based and differ
+    // between layouts (e.g. VK_OEM_MINUS is the German '-' key, but its
+    // physical slot is the US '/' slot → HID 0x38, not 0x2D).
+    if (!extended)
+    {
+        switch (scanCode & 0xFF)
+        {
+        case 0x29: return 0x35; // ` / ~  (DE: ^ / °)
+        case 0x0C: return 0x2D; // - / _  (DE: ß / ?)
+        case 0x0D: return 0x2E; // = / +  (DE: ´ / `)
+        case 0x1A: return 0x2F; // [ / {  (DE: ü / Ü)
+        case 0x1B: return 0x30; // ] / }  (DE: + / *)
+        case 0x2B: return 0x31; // \ / |  (DE: # / ')
+        case 0x27: return 0x33; // ; / :  (DE: ö / Ö)
+        case 0x28: return 0x34; // ' / "  (DE: ä / Ä)
+        case 0x33: return 0x36; // , / <
+        case 0x34: return 0x37; // . / >
+        case 0x35: return 0x38; // / / ?  (DE: - / _)
+        case 0x56: return 0x64; // Non-US extra key (DE: < / >)
+        default:   break;
+        }
+    }
+
     switch (vk)
     {
     case VK_RETURN:
@@ -1003,28 +1027,6 @@ std::uint8_t InputCaptureManager::translateVirtualKeyToUsage(UINT vk, UINT scanC
         return 0x2B;
     case VK_SPACE:
         return 0x2C;
-    case VK_OEM_MINUS:
-        return 0x2D;
-    case VK_OEM_PLUS:
-        return 0x2E;
-    case VK_OEM_4: // [
-        return 0x2F;
-    case VK_OEM_6: // ]
-        return 0x30;
-    case VK_OEM_5: // backslash
-        return 0x31;
-    case VK_OEM_1: // ;
-        return 0x33;
-    case VK_OEM_7: // '
-        return 0x34;
-    case VK_OEM_3: // `
-        return 0x35;
-    case VK_OEM_COMMA:
-        return 0x36;
-    case VK_OEM_PERIOD:
-        return 0x37;
-    case VK_OEM_2: // /
-        return 0x38;
     case VK_CAPITAL:
         return 0x39;
     case VK_F1:
@@ -1085,8 +1087,6 @@ std::uint8_t InputCaptureManager::translateVirtualKeyToUsage(UINT vk, UINT scanC
         return 0x5D;
     case VK_APPS:
         return 0x65;
-    case VK_OEM_102: // Non-US \\|
-        return 0x64;
     }
 
     if (vk >= VK_NUMPAD1 && vk <= VK_NUMPAD9)
@@ -1101,18 +1101,6 @@ std::uint8_t InputCaptureManager::translateVirtualKeyToUsage(UINT vk, UINT scanC
     if (vk >= VK_F13 && vk <= VK_F24)
     {
         return static_cast<std::uint8_t>(0x68 + (vk - VK_F13));
-    }
-
-    // Attempt to map additional OEM keys via scan code for specific layouts
-    if (!extended)
-    {
-        switch (scanCode & 0xFF)
-        {
-        case 0x56: // OEM 102 on some layouts
-            return 0x64;
-        default:
-            break;
-        }
     }
 
     return 0;
