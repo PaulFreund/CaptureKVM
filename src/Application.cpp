@@ -1107,18 +1107,22 @@ bool Application::classifyBridgeDevice(const SerialPortInfo& info, unsigned int*
                        friendlyLower.find("usb single serial") != std::string::npos ||
                        descLower.find("usb single serial") != std::string::npos;
 
+    const bool isCh340 = hardwareMatch("vid_1a86", "pid_7523") ||
+                         friendlyLower.find("ch340") != std::string::npos ||
+                         descLower.find("ch340") != std::string::npos;
+
     const bool isCp210x = hardwareMatch("vid_10c4", "pid_ea60") ||
                           friendlyLower.find("cp210x") != std::string::npos ||
                           descLower.find("cp210x") != std::string::npos;
 
-    if (!isEsp && !isAlt && !isCp210x)
+    if (!isEsp && !isAlt && !isCh340 && !isCp210x)
     {
         return false;
     }
 
     if (outBaud)
     {
-        *outBaud = isCp210x ? 3000000 : (isAlt ? kBaudAlt : kBaudEsp);
+        *outBaud = isCp210x ? 3000000 : (isCh340 ? 2000000 : (isAlt ? kBaudAlt : kBaudEsp));
     }
     return true;
 }

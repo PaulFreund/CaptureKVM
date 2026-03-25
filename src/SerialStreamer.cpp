@@ -29,6 +29,8 @@ namespace
     constexpr unsigned int kTargetVidAlt = 0x1A86;
     constexpr unsigned int kTargetPidAlt = 0x55D3;
     constexpr wchar_t kTargetDescriptionAlt[] = L"USB Single Serial";
+    constexpr unsigned int kTargetVidAlt2 = 0x1A86;
+    constexpr unsigned int kTargetPidAlt2 = 0x7523; // CH340
     constexpr std::uint8_t kFrameSync0 = 0xD5;
     constexpr std::uint8_t kFrameSync1 = 0xAA;
     constexpr std::uint8_t kTypeKeyboard = 0x01;
@@ -678,6 +680,8 @@ std::wstring SerialStreamer::findPortName() const
     const std::wstring pidEsp = makePidToken(kTargetPid);
     const std::wstring vidAlt = makeVidToken(kTargetVidAlt);
     const std::wstring pidAlt = makePidToken(kTargetPidAlt);
+    const std::wstring vidAlt2 = makeVidToken(kTargetVidAlt2);
+    const std::wstring pidAlt2 = makePidToken(kTargetPidAlt2);
 
     SP_DEVINFO_DATA deviceData{};
     deviceData.cbSize = sizeof(deviceData);
@@ -746,7 +750,8 @@ std::wstring SerialStreamer::findPortName() const
                         std::wstring idLower = toLower(id);
                         const bool espMatch = idLower.find(vidEsp) != std::wstring::npos && idLower.find(pidEsp) != std::wstring::npos;
                         const bool altMatch = idLower.find(vidAlt) != std::wstring::npos && idLower.find(pidAlt) != std::wstring::npos;
-                        if (espMatch || altMatch)
+                        const bool alt2Match = idLower.find(vidAlt2) != std::wstring::npos && idLower.find(pidAlt2) != std::wstring::npos;
+                        if (espMatch || altMatch || alt2Match)
                         {
                             matches = true;
                             break;
