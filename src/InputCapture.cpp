@@ -476,6 +476,16 @@ void InputCaptureManager::handleKeyboardEvent(WPARAM wParam, const KBDLLHOOKSTRU
         return;
     }
 
+    // Right Ctrl releases mouse capture without opening the menu (industry-standard KVM key)
+    if (vk == VK_RCONTROL && extended && keyDown && !injected)
+    {
+        if (relativeCaptureActive_.load(std::memory_order_acquire))
+        {
+            stopRelativeCapture(false);
+            return; // consume the key — don't forward to remote
+        }
+    }
+
     updateModifierState(vk, data.scanCode, extended, keyDown);
 
     const bool ctrlActive = leftCtrl_ || rightCtrl_;
@@ -490,6 +500,7 @@ void InputCaptureManager::handleKeyboardEvent(WPARAM wParam, const KBDLLHOOKSTRU
             if (!menuChordLatched_)
             {
                 menuChordLatched_ = true;
+                stopRelativeCapture(false);
                 HWND target = targetWindow_.load(std::memory_order_acquire);
                 if (target)
                 {
@@ -602,6 +613,14 @@ void InputCaptureManager::handleMouseEvent(WPARAM wParam, const MSLLHOOKSTRUCT& 
     const bool absoluteMode = absoluteMode_.load(std::memory_order_acquire);
     const bool injected = (data.flags & LLMHF_INJECTED) != 0;
 
+    // In relative mode, SetCursorPos(anchor) fires an injected WM_MOUSEMOVE back through
+    // the hook. Skip it — it carries no real movement and would send a zero-delta report,
+    // effectively halving the usable poll rate.
+    if (!absoluteMode && injected)
+    {
+        return;
+    }
+
     const bool insideBounds = isWithinCaptureBounds(data.pt);
     if (!insideBounds && !injected)
     {
@@ -682,17 +701,28 @@ void InputCaptureManager::handleMouseEvent(WPARAM wParam, const MSLLHOOKSTRUCT& 
         int dx = data.pt.x - anchor.x;
         int dy = data.pt.y - anchor.y;
 
-        std::int8_t dx8 = clampInt8(dx);
-        std::int8_t dy8 = clampInt8(dy);
+        // Split large deltas into multiple reports — boot-protocol mouse uses int8 (±127 max).
+        // Without splitting, a fast flick of 300px would be truncated to 127px.
+        std::int8_t rem_wheel = wheel;
+        std::int8_t rem_pan   = pan;
+        do
+        {
+            std::int8_t dx8 = clampInt8(dx);
+            std::int8_t dy8 = clampInt8(dy);
+            dx -= dx8;
+            dy -= dy8;
 
-        std::array<std::uint8_t, 5> report{};
-        report[0] = static_cast<std::uint8_t>(buttons & 0x1F);
-        report[1] = static_cast<std::uint8_t>(dx8);
-        report[2] = static_cast<std::uint8_t>(dy8);
-        report[3] = static_cast<std::uint8_t>(wheel);
-        report[4] = static_cast<std::uint8_t>(pan);
+            std::array<std::uint8_t, 5> report{};
+            report[0] = static_cast<std::uint8_t>(buttons & 0x1F);
+            report[1] = static_cast<std::uint8_t>(dx8);
+            report[2] = static_cast<std::uint8_t>(dy8);
+            report[3] = static_cast<std::uint8_t>(rem_wheel);
+            report[4] = static_cast<std::uint8_t>(rem_pan);
+            rem_wheel = 0; // only include wheel/pan in the first chunk
+            rem_pan   = 0;
 
-        streamer_.publishMouseReport(report);
+            streamer_.publishMouseReport(report);
+        } while (dx != 0 || dy != 0);
 
         SetCursorPos(anchor.x, anchor.y);
     }

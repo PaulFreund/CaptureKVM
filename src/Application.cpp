@@ -590,7 +590,7 @@ void Application::loadPersistentSettings()
     {
         settings_.audioDeviceMoniker = kAudioSourceVideoSentinel;
     }
-    settings_.mouseAbsoluteMode = true;
+    settings_.mouseAbsoluteMode = false;
     inputCaptureManager_.setAbsoluteMode(settings_.mouseAbsoluteMode);
     audioEnabled_ = shouldEnableCaptureAudio();
 }
@@ -661,6 +661,7 @@ void Application::unregisterMenuHotkey()
 
 void Application::showSettingsMenu()
 {
+    inputCaptureManager_.requestCursorUncapture();
     overlay_.toggleMenu(*this);
 }
 
@@ -751,8 +752,8 @@ void Application::applyAudioPlaybackSetting()
 
 void Application::applyInputCaptureSetting()
 {
-    settings_.mouseAbsoluteMode = true;
-    inputCaptureManager_.setAbsoluteMode(true);
+    settings_.mouseAbsoluteMode = false;
+    inputCaptureManager_.setAbsoluteMode(false);
     inputCaptureManager_.setMouseYOffset(settings_.mouseYOffsetPixels);
     inputCaptureManager_.setEnabled(settings_.inputCaptureEnabled);
     if (menuHotkeyRegistered_)
