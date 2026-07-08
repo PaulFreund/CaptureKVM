@@ -14,6 +14,7 @@
 
 #include <Windows.h>
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <vector>
 
@@ -71,7 +72,9 @@ private:
     void setVideoResolution(std::uint32_t width, std::uint32_t height);
     void setVideoAllowResizing(bool enabled);
     void setVideoAspectMode(VideoAspectMode mode);
-    void setMouseYOffset(int pixels);
+    void setKeepAliveEnabled(bool enabled);
+    void setKeepAliveIntervalSeconds(unsigned int seconds);
+    void processKeepAlive();
     void requestImmediateRender();
     void processPendingSourceDimensions();
     void selectBridgeDevice(const SerialPortInfo& info, bool autoSelect);
@@ -118,4 +121,5 @@ private:
     bool isFullscreen_ = false;
     RECT preFullscreenRect_{};
     DWORD preFullscreenStyle_ = 0;
+    std::chrono::steady_clock::time_point lastKeepAliveTime_{std::chrono::steady_clock::now()};
 };

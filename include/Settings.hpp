@@ -34,7 +34,8 @@ struct AppSettings {
     unsigned int videoPreferredHeight = 0;
     bool videoAllowResizing = true;
     VideoAspectMode videoAspectMode = VideoAspectMode::Maintain;
-    int mouseYOffsetPixels = 0;
+    bool keepAliveEnabled = false;
+    unsigned int keepAliveIntervalSeconds = 60;
     HotkeyConfig menuHotkey;
 };
 

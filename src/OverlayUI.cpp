@@ -289,14 +289,29 @@ void OverlayUI::drawMenuWindow(Application& app)
         app.setInputCaptureEnabled(inputCapture);
     }
 
-    int mouseYOffset = app.settings().mouseYOffsetPixels;
-    if (ImGui::InputInt("Mouse Y Offset (px)", &mouseYOffset, 1, 5))
+    bool keepAlive = app.settings().keepAliveEnabled;
+    if (ImGui::Checkbox("Enable Anti-Idle (Keep-Alive)", &keepAlive))
     {
-        app.setMouseYOffset(mouseYOffset);
+        app.setKeepAliveEnabled(keepAlive);
     }
     if (ImGui::IsItemHovered())
     {
-        ImGui::SetTooltip("Corrects a top-to-bottom Y gradient error.\nSet to the number of pixels the cursor lands below at the top of the screen.\nNo correction is applied at the bottom.");
+        ImGui::SetTooltip("Periodically sends a tiny mouse wiggle (+1 / -1 px) to the target\nto prevent screen lock, sleep, or session timeout.\nSkipped while you are actively using the mouse in the window.");
+    }
+
+    if (keepAlive)
+    {
+        int interval = static_cast<int>(app.settings().keepAliveIntervalSeconds);
+        if (ImGui::InputInt("Anti-Idle Interval (s)", &interval, 5, 30))
+        {
+            if (interval < 5) interval = 5;
+            if (interval > 3600) interval = 3600;
+            app.setKeepAliveIntervalSeconds(static_cast<unsigned int>(interval));
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("Seconds between wiggles. Range 5–3600. Default 60.");
+        }
     }
 
     ImGui::Spacing();

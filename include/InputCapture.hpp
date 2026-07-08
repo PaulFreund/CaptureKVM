@@ -27,10 +27,10 @@ public:
     void setTargetWindow(HWND hwnd);
     void setTargetResolution(int width, int height);
     void setVideoViewport(const RECT& viewport, bool valid);
-    void setMouseYOffset(int pixels);
     void setMenuChordEnabled(bool enabled);
     [[nodiscard]] bool relativeCaptureActive() const noexcept { return relativeCaptureActive_.load(std::memory_order_acquire); }
     void requestCursorUncapture();
+    void setMenuOpen(bool open);
     void applyCursorClip(bool enable);
     void clearModifierState();
 
@@ -74,7 +74,6 @@ private:
     std::atomic<bool> menuChordEnabled_{false};
     std::atomic<int> targetWidth_{1920};
     std::atomic<int> targetHeight_{1080};
-    std::atomic<int> mouseYOffsetPixels_{0};
     std::atomic<bool> relativeCaptureActive_{false};
     HHOOK keyboardHook_ = nullptr;
     HHOOK mouseHook_ = nullptr;

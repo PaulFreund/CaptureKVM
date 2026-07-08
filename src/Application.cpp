@@ -661,8 +661,54 @@ void Application::unregisterMenuHotkey()
 
 void Application::showSettingsMenu()
 {
-    inputCaptureManager_.requestCursorUncapture();
     overlay_.toggleMenu(*this);
+}
+
+void Application::setKeepAliveEnabled(bool enabled)
+{
+    settings_.keepAliveEnabled = enabled;
+    lastKeepAliveTime_ = std::chrono::steady_clock::now();
+    savePersistentSettings();
+}
+
+void Application::setKeepAliveIntervalSeconds(unsigned int seconds)
+{
+    if (seconds < 5) seconds = 5;     // floor — anything faster is silly
+    if (seconds > 3600) seconds = 3600; // cap — one hour
+    settings_.keepAliveIntervalSeconds = seconds;
+    savePersistentSettings();
+}
+
+void Application::processKeepAlive()
+{
+    if (!settings_.keepAliveEnabled) return;
+    if (!settings_.inputCaptureEnabled) return;
+
+    const auto now = std::chrono::steady_clock::now();
+    const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - lastKeepAliveTime_).count();
+    if (elapsed < static_cast<long long>(settings_.keepAliveIntervalSeconds)) {
+        return;
+    }
+    lastKeepAliveTime_ = now;
+
+    // Send a tiny relative mouse jiggle: +1 px right then -1 px right.
+    // Net movement is zero pixels but resets idle timers on the target OS.
+    // Skip if the user is actively interacting (cursor is captured) to avoid
+    // perturbing real input.
+    if (inputCaptureManager_.relativeCaptureActive()) {
+        return;
+    }
+
+    std::array<std::uint8_t, 5> jiggle{};
+    jiggle[0] = 0;                                       // buttons
+    jiggle[1] = static_cast<std::uint8_t>(1);            // dx = +1
+    jiggle[2] = 0;                                       // dy
+    jiggle[3] = 0;                                       // wheel
+    jiggle[4] = 0;                                       // pan
+    serialStreamer_.publishMouseReport(jiggle);
+
+    jiggle[1] = static_cast<std::uint8_t>(-1);           // dx = -1
+    serialStreamer_.publishMouseReport(jiggle);
 }
 
 bool Application::isMenuHotkeySatisfied() const
@@ -754,7 +800,6 @@ void Application::applyInputCaptureSetting()
 {
     settings_.mouseAbsoluteMode = false;
     inputCaptureManager_.setAbsoluteMode(false);
-    inputCaptureManager_.setMouseYOffset(settings_.mouseYOffsetPixels);
     inputCaptureManager_.setEnabled(settings_.inputCaptureEnabled);
     if (menuHotkeyRegistered_)
     {
@@ -972,13 +1017,6 @@ void Application::setVideoAspectMode(VideoAspectMode mode)
     requestImmediateRender();
 }
 
-void Application::setMouseYOffset(int pixels)
-{
-    settings_.mouseYOffsetPixels = pixels;
-    inputCaptureManager_.setMouseYOffset(pixels);
-    savePersistentSettings();
-}
-
 void Application::requestImmediateRender()
 {
     forceRender_.store(true, std::memory_order_release);
@@ -1031,6 +1069,10 @@ void Application::renderFrame(bool forcePresent)
     overlay_.newFrame();
     overlay_.buildUI(*this);
     overlay_.endFrame();
+    // Sync menu visibility to input manager every frame — covers all close paths
+    // (Escape, close button, clicking outside) without needing explicit callbacks.
+    inputCaptureManager_.setMenuOpen(overlay_.isMenuVisible());
+    processKeepAlive();
 
     const bool uploaded = uploadLatestFrame();
     const bool forced = forcePresent || forceRender_.exchange(false, std::memory_order_acq_rel);

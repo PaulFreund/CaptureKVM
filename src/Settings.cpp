@@ -424,7 +424,11 @@ AppSettings SettingsManager::load()
             settings.videoAspectMode = legacyForceAspect ? VideoAspectMode::Maintain : VideoAspectMode::Stretch;
         }
     }
-    tryParseInt(content, "mouseYOffsetPixels", settings.mouseYOffsetPixels);
+    tryParseBool(content, "keepAliveEnabled", settings.keepAliveEnabled);
+    tryParseUInt(content, "keepAliveIntervalSeconds", settings.keepAliveIntervalSeconds);
+    if (settings.keepAliveIntervalSeconds == 0) {
+        settings.keepAliveIntervalSeconds = 60;
+    }
     parseMenuHotkey(content, settings.menuHotkey);
 
     const bool legacyMenuHotkey =
@@ -482,7 +486,8 @@ void SettingsManager::save(const AppSettings& settings) const
     file << "  \"videoPreferredHeight\": " << settings.videoPreferredHeight << ",\n";
     file << "  \"videoAllowResizing\": " << (settings.videoAllowResizing ? "true" : "false") << ",\n";
     file << "  \"videoAspectMode\": " << static_cast<unsigned int>(settings.videoAspectMode) << ",\n";
-    file << "  \"mouseYOffsetPixels\": " << settings.mouseYOffsetPixels << ",\n";
+    file << "  \"keepAliveEnabled\": " << (settings.keepAliveEnabled ? "true" : "false") << ",\n";
+    file << "  \"keepAliveIntervalSeconds\": " << settings.keepAliveIntervalSeconds << ",\n";
     file << "  \"menuHotkey\": {\n";
     file << "    \"virtualKey\": \"VK_0x";
     file << std::uppercase << std::hex << std::setw(2) << std::setfill('0') << settings.menuHotkey.virtualKey;

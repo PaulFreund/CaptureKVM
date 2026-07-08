@@ -194,11 +194,6 @@ void InputCaptureManager::setVideoViewport(const RECT& viewport, bool valid)
     videoBoundsValid_.store(valid, std::memory_order_release);
 }
 
-void InputCaptureManager::setMouseYOffset(int pixels)
-{
-    mouseYOffsetPixels_.store(pixels, std::memory_order_release);
-}
-
 bool InputCaptureManager::getVideoBounds(RECT& rect) const
 {
     if (!videoBoundsValid_.load(std::memory_order_acquire))
@@ -218,6 +213,18 @@ bool InputCaptureManager::getVideoBounds(RECT& rect) const
 void InputCaptureManager::requestCursorUncapture()
 {
     stopRelativeCapture(true);
+}
+
+void InputCaptureManager::setMenuOpen(bool open)
+{
+    if (open)
+    {
+        stopRelativeCapture(true);
+    }
+    else
+    {
+        relativeCaptureSuspended_.store(false, std::memory_order_release);
+    }
 }
 
 bool InputCaptureManager::isWithinCaptureBounds(POINT pt) const
@@ -476,12 +483,14 @@ void InputCaptureManager::handleKeyboardEvent(WPARAM wParam, const KBDLLHOOKSTRU
         return;
     }
 
-    // Right Ctrl releases mouse capture without opening the menu (industry-standard KVM key)
+    // Right Ctrl releases mouse capture without opening the menu (industry-standard KVM key).
+    // Uses suspend=true so moving back into the window does not immediately re-lock;
+    // a deliberate click is required to re-engage.
     if (vk == VK_RCONTROL && extended && keyDown && !injected)
     {
         if (relativeCaptureActive_.load(std::memory_order_acquire))
         {
-            stopRelativeCapture(false);
+            stopRelativeCapture(true);
             return; // consume the key — don't forward to remote
         }
     }
@@ -956,15 +965,7 @@ bool InputCaptureManager::sendAbsoluteMouseState(POINT point, std::uint8_t butto
 
     constexpr std::uint16_t kAbsoluteMax = static_cast<std::uint16_t>(std::numeric_limits<short>::max()); // 32767
     const double normX = (targetW > 1) ? static_cast<double>(scaledX) / static_cast<double>(targetW - 1) : 0.0;
-    double normY = (targetH > 1) ? static_cast<double>(scaledY) / static_cast<double>(targetH - 1) : 0.0;
-
-    // Apply linear Y correction: full correction at top (normY=0), zero at bottom (normY=1).
-    // mouseYOffsetPixels_ is the error at the top in remote screen pixels (positive = cursor lands below).
-    const int mouseYOffset = mouseYOffsetPixels_.load(std::memory_order_acquire);
-    if (mouseYOffset != 0 && targetH > 1)
-    {
-        normY -= static_cast<double>(mouseYOffset) * (1.0 - normY) / static_cast<double>(targetH);
-    }
+    const double normY = (targetH > 1) ? static_cast<double>(scaledY) / static_cast<double>(targetH - 1) : 0.0;
 
     const std::uint16_t absX = static_cast<std::uint16_t>(std::clamp<long>(static_cast<long>(std::lround(normX * kAbsoluteMax)), 0, kAbsoluteMax));
     const std::uint16_t absY = static_cast<std::uint16_t>(std::clamp<long>(static_cast<long>(std::lround(normY * kAbsoluteMax)), 0L, static_cast<long>(kAbsoluteMax)));
@@ -1154,6 +1155,14 @@ bool InputCaptureManager::isMouseButtonDownMessage(WPARAM wParam)
 void InputCaptureManager::startRelativeCapture(const MSLLHOOKSTRUCT& data)
 {
     if (absoluteMode_.load(std::memory_order_acquire))
+    {
+        return;
+    }
+
+    // Suspended after an explicit release (Right Ctrl / menu open).
+    // Require a deliberate click inside the capture area to re-engage,
+    // so that mouse-over alone does not immediately re-lock the cursor.
+    if (relativeCaptureSuspended_.load(std::memory_order_acquire))
     {
         return;
     }
