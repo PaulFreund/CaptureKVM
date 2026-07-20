@@ -218,8 +218,9 @@ pckvmctl inject-keyboard --release-all              # panic button: zero report
     the target, `inject-keyboard --tap usage:0x1C` (types `y` on US, `z` on QWERTZ) plus
     one or two symbol keys, `get-image`, read what appeared, then `set-config --layout …`.
   - Mapping tables live in `IpcProtocol.hpp` (start with `de` + `us`; extensible).
-- Timing: default ~8 ms between reports (below bridge 1 kHz poll, above USB frame);
-  `--delay-ms` to slow down for picky lockscreens.
+- Timing: **poll-paced** back-to-back reports (endpoint `bInterval=1`), gated by the RV1 FIFO,
+  with **report-sequence minimization** (transition-merge → ~N+1 reports per distinct-key run;
+  see §8b "Bulk keyboard entry"). `--delay-ms` slows it for picky lockscreens; not a fixed 8 ms.
 
 ### 5.6 `list`
 Discovers running instances (see §3): `{ "instances": [ { "name": "DRV", "pipe": "..." }, ... ] }`
@@ -371,31 +372,43 @@ Two tiers close the gap.
 - **`wait --stable` / `wait --change`** — block until the screen settles/changes instead of
   polling screenshots. Cuts round-trips and tokens.
 
-### Tier 2 — USB mass storage: the game-changer for code (dev boxes only)
-Have the ESP32 bridge also present as a **USB flash drive** (TinyUSB MSC; HID+Audio+MSC
-composite on the P4 — feasibility to validate). Claude writes a file via IPC → target
-mounts a USB stick → reads it. A 500-line file goes from ~10 min of verified typing to a
-1-second file drop. **Bidirectional**: target writes logs/output back, Claude reads them
-with no OCR — solves both directions at once.
-- **Security limit**: SINA will almost certainly block USB storage (exfil vector). So this
-  is a **per-board, dev-box-only** capability — same opt-in firmware-flag model as absolute
-  mouse (§5.4). Flash only where allowed.
+### Tier 2 — USB mass storage: ❌ DECIDED NO (2026-07-20)
+Rejected. Would need a HID+Audio+MSC composite, SINA blocks USB storage anyway, and the user
+declined it generally. Bulk code transfer therefore stays on the **verified-typing** path
+(below) — which makes `--type-file` + report-minimization the primary code-in mechanism, not
+a fallback.
+
+### Bulk keyboard entry — fast, reliable typing (replaces the mass-storage lever)
+"Multiple keystrokes per package" resolves at two layers:
+- **IPC/CLI layer**: `--type "…"` / `--type-file` carry the whole payload in **one** call; the
+  server expands it. No per-char process/pipe round-trip. (Already the design.)
+- **HID layer**: you *cannot* pack multiple keystrokes into one report — the 8-byte boot report
+  is a **state snapshot**, and USB delivers one report per poll. The win is **report-sequence
+  minimization**, not bigger packets:
+  - **Transition-merge**: release-previous + press-next in the *same* report → **N+1** reports
+    for a run of distinct keys (e.g. `[c][a][t][ ]` for "cat"), vs 2N naive. Extra reports only
+    where a key **repeats** (`aa` needs an intervening zero report) or the **modifier state
+    changes** (case / AltGr).
+  - Deliver **poll-paced** back-to-back (endpoint already declares `bInterval=1` = 125 µs on the
+    HS port) instead of a fixed 8 ms; **gated by the RV1 FIFO** so no state is dropped.
+  - **Correctness rule**: pace ≤ one report per actual poll interval — faster and a merged
+    transition silently loses a key. The **verified-typing loop** (`--type-file`: type chunk →
+    screenshot region → confirm → retry mismatch) is the safety net that makes merging safe.
+  - Net: bulk typing ~1–2 min for a large file (was ~10 min at 2N × 8 ms).
 
 ### Honest limitation
-On a fully locked-down target (SINA, no USB storage), code work is inherently vision+HID:
-slow, OCR-lossy, capped by security policy. Make that channel excellent, but heavy
-development belongs on the dev-box tier. KVM sweet spot for SINA = interactive operation +
-small edits, not bulk code transfer.
+Code work through the KVM is inherently vision+HID: reading is OCR-lossy, writing is paced by
+USB polling. The above makes both channels as good as physics allows, but it stays slower than
+a native shell — KVM is for operating the machine + editing, not a high-throughput file pipe.
 
 ### Sequencing
 1. Tier-1 control primitives (§5) — foundation, universal.
 2. `get-text` early — cheap, high-leverage, no new hardware.
-3. Verified typing / type-file, region capture, wait-for — dev-loop quality.
-4. **USB mass storage as its own milestone** — biggest lever, biggest firmware change,
-   most security-sensitive; validate P4/TinyUSB composite feasibility first.
+3. Verified typing / `--type-file` with report-minimization, region capture, wait-for —
+   dev-loop quality; this is now the code-transfer path (mass storage is out).
 
 ### Open decisions
-- ❓ Pursue USB mass storage (Tier-2 milestone)?
+- ✅ USB mass storage — **decided NO**.
 - ❓ Build OCR into pckvm (`Windows.Media.Ocr`) vs. leave text extraction to the agent's own
   vision? (leaning: build in)
 
@@ -501,8 +514,8 @@ already provides.
 4. **Closed-loop sync**: fresh-frame fences wired through inject→`get-image`.
 5. **get-text (OCR)** — high-leverage, no hardware (§8b).
 6. **Absolute mouse** — only after descriptor validation (RV9); expose `verified:false`.
-7. **Later**: persistent holds, runtime config, approximate slam positioning; USB mass-storage
-   milestone (§8b Tier 2); LED back-channel (§8a R4); `pckvm-agent` sidecar.
+7. **Later**: persistent holds, runtime config, approximate slam positioning; LED back-channel
+   (§8a R4); `pckvm-agent` sidecar. (USB mass storage — decided NO, §8b.)
 
 ## 8e. Human-in-the-loop: sessions, pause/resume, handoff (2026-07-08)
 
