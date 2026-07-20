@@ -1,7 +1,13 @@
 # pckvmctl — CLI Remote-Control for CaptureKVM (Design Document)
 
 Status: **Draft / brainstorm** — decisions marked ✅, open questions marked ❓
-Date: 2026-07-08
+Date: 2026-07-08 (body); revised through 2026-07-20 (§8a–8e)
+
+> **Reading order / authority.** §1–8 are the original draft. §8a–8e are later revision
+> rounds (design review, code-work reframe, external review, human-in-the-loop) that
+> **supersede** parts of the body. Where they conflict, **the later section wins.** Inline
+> `⇒ superseded by …` pointers mark the spots. The §1–8 text is kept for rationale, not as
+> the implementation spec — build from §8c/§8d/§8e.
 
 ## 1. Goal
 
@@ -37,16 +43,19 @@ with zero setup, self-documents via `help`, and composes with pipes/scripts.
 | AF_UNIX on Windows | ✗ | Works since Win10 1803 but has no message mode, needs framing, less idiomatic, socket file cleanup issues |
 | Shared memory + events | ✗ | Fastest but far more code; irrelevant at our message rates |
 
-Key constraint honored: `PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT`,
-`PIPE_ACCESS_DUPLEX`. One `CreateNamedPipe` instance loop (serve → disconnect → re-listen);
-concurrency needs are trivial (one agent).
+Key constraint honored: `PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE`, `PIPE_ACCESS_DUPLEX`.
+⇒ **superseded by RV5 (§8c):** do **not** use blocking `PIPE_WAIT` + a single serve→disconnect
+loop. Use overlapped I/O, a stop event, `CancelIoEx`, and a few concurrent pipe instances
+(agents launch parallel `pckvmctl` calls); serialize command *execution* with a mutex.
 
 ### Multi-instance support (DRV + BDR run in parallel!)
 
 - Pipe name: `\\.\pipe\pckvm.<instanceName>`
-- `instanceName` comes from a new `settings.json` key `"instanceName"` (✅ decided —
-  default derived from the directory containing `pckvm.exe`: first whitespace-separated
-  token, e.g. `DRV CaptureKVMBridge` → `DRV`; override via the settings key).
+- `instanceName` comes from a new `settings.json` key `"instanceName"` (✅ default derived
+  from the directory containing `pckvm.exe`, e.g. `DRV CaptureKVMBridge` → `DRV`; override
+  via the settings key). ⇒ **refined by §8c:** when auto-deriving, use a sanitized dir
+  basename + a stable path hash (not just the first token, which collides), and include the
+  **Windows session ID** in the pipe name.
 - `pckvmctl --instance DRV <command>`; with **exactly one** running instance the flag is
   optional (auto-discovery).
 - Discovery: enumerate `\\.\pipe\` (via `FindFirstFile` on `\\.\pipe\*`) for the
@@ -54,9 +63,14 @@ concurrency needs are trivial (one agent).
 
 ### Security
 
-- Default DACL (same user only) is sufficient: agent and pckvm run as the same user.
-- Reject messages > 64 KiB. No secrets in the protocol.
-- `FILE_FLAG_FIRST_PIPE_INSTANCE` to prevent pipe-name squatting.
+⇒ **superseded by RV4 (§8c) — the original claims here were wrong.**
+- ~~Default DACL (same user only) is sufficient.~~ **False.** The default named-pipe DACL is
+  *not* same-user-only (grants broader default access, accepts remote clients). Build an
+  **explicit DACL** with the logon SID (+ optionally SYSTEM) and set
+  `PIPE_REJECT_REMOTE_CLIENTS`.
+- ~~`FILE_FLAG_FIRST_PIPE_INSTANCE` prevents squatting.~~ It only makes the *second* creator
+  lose the race; it is **not** squat protection. The DACL is what matters.
+- Still valid: reject messages > 64 KiB; no secrets in the protocol.
 
 ## 4. Wire protocol — ✅ JSON, one object per pipe message
 
@@ -71,7 +85,10 @@ Response (always mirrors `id`):
 ```
 
 - UTF-8, no envelope/length needed (message mode frames it).
-- `protocolVersion` returned by `get-state`; client warns on mismatch.
+- `protocolVersion` returned by `get-state`; client warns on mismatch. ⇒ **superseded by RV7
+  (§8c):** carry `protocolVersion` on **every** request/response and reject a mismatch before
+  any side effect; replace `"id": 1` with a globally unique `requestId` (enables dedup /
+  `OUTCOME_UNKNOWN` on a connection lost mid-action).
 - Error codes are SCREAMING_SNAKE strings, not numbers (self-explaining for agents).
 - JSON library: ✅ **nlohmann/json** single header into `third_party/` (most common,
   header-only, ideal at our message sizes; RapidJSON perf irrelevant here).
@@ -111,11 +128,14 @@ preferred for UI/text crispness; JPEG when size matters.
 
 ```
 pckvmctl get-image [--out <path>] [--format png|jpeg] [--quality 85] [--max-edge 1568] [--full]
+                    [--region x,y,w,h] [--wait-new | --min-frame-id N]   # ⇒ added by §8b / RV8
 ```
 - Default: PNG, downscaled to 1568 px long edge (1920×1200 → 1568×980 ≈ 2 000 tokens).
 - `--full`: native resolution, no downscale.
-- Default output: `%TEMP%\pckvm\frame-<instance>-<timestamp>.png`; path printed in JSON:
-  `{ "ok": true, "result": { "path": "C:\\...\\frame-DRV-....png", "width": 1568, "height": 980, "capturedAgeMs": 12 } }`
+- Default output: `%TEMP%\pckvm\frame-<instance>-latest.png` (**overwrite**) + a ring of the
+  last ~10; `--out` keeps a specific file. (⇒ §8a refinement — was `-<timestamp>`.)
+- Response includes coordinate-space + freshness fields (⇒ R2/RV8): `path`, `imageWidth/Height`,
+  `targetWidth/Height`, `scale`, `frameId`, `captureGeneration`, `capturedAgeMs`.
 - Encoder: ✅ **WIC** (Windows Imaging Component) — PNG/JPEG + high-quality scaler,
   zero new dependencies. Server-side encode from the existing `CpuFrame` (BGRA, under
   `frameMutex_`), copy-then-encode so the render loop never blocks.
@@ -214,21 +234,30 @@ Returns the resulting effective config (same shape as the `get-state` fields it 
 
 ## 6. Interaction with real user input
 
+⇒ **superseded by RV3 (§8c) + §8e.** The original "document it, don't solve it" policy is
+replaced by a **leased automation session** that disables local capture while the agent
+holds it and force-releases everything on expiry/disconnect/pause. Kept for context:
+
 Injected reports go through the same `SerialStreamer::publish*` queues as hook input, so
 serial-level interleaving is safe. BUT: hook input and injected input each maintain their
 own button/modifier state and can fight (e.g. user holds Shift physically while agent
-releases all). v1 policy: ✅ **document it, don't solve it** — agents drive an otherwise
-idle station. `--release-all` exists for recovery. ❓ v2 idea: `inject-*` optionally
-auto-disables the local hooks for the session duration.
+releases all) — which is exactly why the lease (not mere documentation) is required.
 
 ## 7. CLI conventions
 
-- stdout: **exactly one JSON object** per invocation (agents parse it directly).
-  `--pretty` for humans.
-- Exit codes: `0` ok, `1` command error (JSON `error` on stdout), `2` connection/usage
-  error (message on stderr).
-- Timeout: 3 s connect (`WaitNamedPipe`), 10 s response; `--timeout-ms` override.
-- All commands accept `--instance <name>`.
+- stdout: **exactly one JSON object for EVERY outcome** — success *and* local failures (arg
+  parse, usage, connection). Nothing goes to stderr except crashes. (⇒ RV8/§8c; corrects the
+  earlier "errors on stderr".)
+- Output-format flags (reconciled — the draft had a `--pretty`/`--human` clash):
+  - default = single compact JSON line (agents parse directly),
+  - `--pretty` = indented JSON (still machine-parseable),
+  - `--human` = human-readable text prose (not JSON).
+- Exit codes: `0` ok, `1` command error (JSON `error` object on stdout), `2` connection/usage
+  error (**still a JSON `error` object on stdout**, non-zero exit for scripts).
+- Timeout: separate connect/write/read deadlines via overlapped I/O (⇒ RV5), `--timeout-ms`
+  override.
+- All commands accept `--instance <name>` (**mandatory for injection when >1 instance runs** —
+  RV3).
 
 ## 8. Implementation plan (v1)
 
