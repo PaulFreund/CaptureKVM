@@ -39,6 +39,8 @@ public:
     IpcSessionResult ipcSessionPause(const std::string& reason) override;
     IpcSessionResult ipcSessionResume() override;
     IpcSessionInfo ipcSessionStatus() override;
+    IpcInjectResult ipcInjectMouse(const IpcMouseAction& action) override;
+    IpcInjectResult ipcInjectKeyboard(const IpcKeyboardAction& action) override;
 
 private:
     friend class OverlayUI;

@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
+#include <string>
 #include <vector>
 #include <limits>
 #include <cmath>
@@ -1356,4 +1358,250 @@ bool InputCaptureManager::computeClipRect(RECT& rect) const
     }
 
     return true;
+}
+
+// -----------------------------------------------------------------------------
+// Injection API. Maintains injected HID state (buttons / modifiers / keys) that
+// is independent of the physical hook state, and publishes boot-format reports.
+// Called from the IPC automation-session threads; guarded by injectMutex_.
+// -----------------------------------------------------------------------------
+
+void InputCaptureManager::injectMouseMove(int dx, int dy)
+{
+    std::lock_guard<std::mutex> lock(injectMutex_);
+    // Split into <=127 px chunks so large moves are not truncated (matches the physical path).
+    do
+    {
+        const std::int8_t dx8 = clampInt8(dx);
+        const std::int8_t dy8 = clampInt8(dy);
+        dx -= dx8;
+        dy -= dy8;
+        std::array<std::uint8_t, 5> report{
+            static_cast<std::uint8_t>(injectedButtons_ & 0x1F),
+            static_cast<std::uint8_t>(dx8),
+            static_cast<std::uint8_t>(dy8),
+            0, 0};
+        streamer_.publishMouseReport(report);
+    } while (dx != 0 || dy != 0);
+}
+
+void InputCaptureManager::injectMouseButton(std::uint8_t buttonBit, bool down)
+{
+    std::lock_guard<std::mutex> lock(injectMutex_);
+    if (down)
+    {
+        injectedButtons_ |= buttonBit;
+    }
+    else
+    {
+        injectedButtons_ &= static_cast<std::uint8_t>(~buttonBit);
+    }
+    std::array<std::uint8_t, 5> report{static_cast<std::uint8_t>(injectedButtons_ & 0x1F), 0, 0, 0, 0};
+    streamer_.publishMouseReport(report);
+}
+
+void InputCaptureManager::injectMouseWheel(std::int8_t wheel, std::int8_t pan)
+{
+    std::lock_guard<std::mutex> lock(injectMutex_);
+    std::array<std::uint8_t, 5> report{
+        static_cast<std::uint8_t>(injectedButtons_ & 0x1F), 0, 0,
+        static_cast<std::uint8_t>(wheel), static_cast<std::uint8_t>(pan)};
+    streamer_.publishMouseReport(report);
+}
+
+void InputCaptureManager::releaseInjectedMouse()
+{
+    std::lock_guard<std::mutex> lock(injectMutex_);
+    injectedButtons_ = 0;
+    std::array<std::uint8_t, 5> report{0, 0, 0, 0, 0};
+    streamer_.publishMouseReport(report);
+}
+
+void InputCaptureManager::sendInjectedKeyboardLocked()
+{
+    std::array<std::uint8_t, 8> report{};
+    report[0] = injectedModifiers_;
+    for (std::size_t i = 0; i < injectedKeys_.size() && i < 6; ++i)
+    {
+        report[2 + i] = injectedKeys_[i];
+    }
+    streamer_.publishKeyboardReport(report);
+}
+
+void InputCaptureManager::injectKeyUsage(std::uint8_t usage, bool down)
+{
+    if (usage == 0)
+    {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(injectMutex_);
+    auto it = std::find(injectedKeys_.begin(), injectedKeys_.end(), usage);
+    if (down)
+    {
+        if (it == injectedKeys_.end() && injectedKeys_.size() < 6)
+        {
+            injectedKeys_.push_back(usage);
+        }
+    }
+    else if (it != injectedKeys_.end())
+    {
+        injectedKeys_.erase(it);
+    }
+    sendInjectedKeyboardLocked();
+}
+
+void InputCaptureManager::injectModifier(std::uint8_t modBit, bool down)
+{
+    std::lock_guard<std::mutex> lock(injectMutex_);
+    if (down)
+    {
+        injectedModifiers_ |= modBit;
+    }
+    else
+    {
+        injectedModifiers_ &= static_cast<std::uint8_t>(~modBit);
+    }
+    sendInjectedKeyboardLocked();
+}
+
+void InputCaptureManager::injectKeyTap(std::uint8_t usage, std::uint8_t modifiers)
+{
+    std::lock_guard<std::mutex> lock(injectMutex_);
+    const std::uint8_t savedMods = injectedModifiers_;
+    if (modifiers != 0)
+    {
+        injectedModifiers_ |= modifiers;
+        sendInjectedKeyboardLocked();
+    }
+    if (usage != 0)
+    {
+        const bool alreadyHeld =
+            std::find(injectedKeys_.begin(), injectedKeys_.end(), usage) != injectedKeys_.end();
+        if (!alreadyHeld && injectedKeys_.size() < 6)
+        {
+            injectedKeys_.push_back(usage);
+            sendInjectedKeyboardLocked();
+            injectedKeys_.pop_back();
+            sendInjectedKeyboardLocked();
+        }
+    }
+    if (injectedModifiers_ != savedMods)
+    {
+        injectedModifiers_ = savedMods;
+        sendInjectedKeyboardLocked();
+    }
+}
+
+void InputCaptureManager::releaseInjectedKeys()
+{
+    std::lock_guard<std::mutex> lock(injectMutex_);
+    injectedModifiers_ = 0;
+    injectedKeys_.clear();
+    sendInjectedKeyboardLocked();
+}
+
+void InputCaptureManager::releaseAllInjected()
+{
+    releaseInjectedKeys();
+    releaseInjectedMouse();
+}
+
+std::uint8_t InputCaptureManager::mouseButtonNameToBit(const std::string& name)
+{
+    if (name == "left") return 0x01;
+    if (name == "right") return 0x02;
+    if (name == "middle") return 0x04;
+    if (name == "x1") return 0x08;
+    if (name == "x2") return 0x10;
+    return 0;
+}
+
+std::uint8_t InputCaptureManager::modifierNameToBit(const std::string& name)
+{
+    if (name == "ctrl" || name == "lctrl" || name == "control") return 0x01;
+    if (name == "shift" || name == "lshift") return 0x02;
+    if (name == "alt" || name == "lalt") return 0x04;
+    if (name == "win" || name == "lwin" || name == "meta" || name == "gui") return 0x08;
+    if (name == "rctrl") return 0x10;
+    if (name == "rshift") return 0x20;
+    if (name == "ralt" || name == "altgr") return 0x40;
+    if (name == "rwin") return 0x80;
+    if (name.rfind("mod:", 0) == 0)
+    {
+        return static_cast<std::uint8_t>(std::strtoul(name.c_str() + 4, nullptr, 0) & 0xFF);
+    }
+    return 0;
+}
+
+std::uint8_t InputCaptureManager::keyNameToUsage(const std::string& name)
+{
+    if (name.empty()) return 0;
+    if (name.rfind("usage:", 0) == 0)
+    {
+        return static_cast<std::uint8_t>(std::strtoul(name.c_str() + 6, nullptr, 0) & 0xFF);
+    }
+    if (name.size() == 1)
+    {
+        const char c = name[0];
+        if (c >= 'a' && c <= 'z') return static_cast<std::uint8_t>(0x04 + (c - 'a'));
+        if (c >= 'A' && c <= 'Z') return static_cast<std::uint8_t>(0x04 + (c - 'A'));
+        if (c >= '1' && c <= '9') return static_cast<std::uint8_t>(0x1E + (c - '1'));
+        if (c == '0') return 0x27;
+    }
+    if (name == "enter" || name == "return") return 0x28;
+    if (name == "esc" || name == "escape") return 0x29;
+    if (name == "backspace") return 0x2A;
+    if (name == "tab") return 0x2B;
+    if (name == "space") return 0x2C;
+    if (name == "delete" || name == "del") return 0x4C;
+    if (name == "insert" || name == "ins") return 0x49;
+    if (name == "home") return 0x4A;
+    if (name == "end") return 0x4D;
+    if (name == "pageup" || name == "pgup") return 0x4B;
+    if (name == "pagedown" || name == "pgdn") return 0x4E;
+    if (name == "right") return 0x4F;
+    if (name == "left") return 0x50;
+    if (name == "down") return 0x51;
+    if (name == "up") return 0x52;
+    if (name == "capslock") return 0x39;
+    if (name.size() >= 2 && (name[0] == 'f' || name[0] == 'F'))
+    {
+        const int n = std::atoi(name.c_str() + 1);
+        if (n >= 1 && n <= 12) return static_cast<std::uint8_t>(0x3A + (n - 1));
+        if (n >= 13 && n <= 24) return static_cast<std::uint8_t>(0x68 + (n - 13));
+    }
+    return 0;
+}
+
+bool InputCaptureManager::parseKeyCombo(const std::string& combo, std::uint8_t& usageOut,
+                                        std::uint8_t& modsOut)
+{
+    usageOut = 0;
+    modsOut = 0;
+    bool haveKey = false;
+    std::size_t start = 0;
+    while (start <= combo.size())
+    {
+        const std::size_t plus = combo.find('+', start);
+        const std::string token =
+            combo.substr(start, plus == std::string::npos ? std::string::npos : plus - start);
+        if (!token.empty())
+        {
+            const std::uint8_t mod = modifierNameToBit(token);
+            if (mod != 0)
+            {
+                modsOut |= mod;
+            }
+            else
+            {
+                const std::uint8_t usage = keyNameToUsage(token);
+                if (usage == 0) return false;  // unknown token
+                usageOut = usage;
+                haveKey = true;
+            }
+        }
+        if (plus == std::string::npos) break;
+        start = plus + 1;
+    }
+    return haveKey || modsOut != 0;
 }

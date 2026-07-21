@@ -287,6 +287,23 @@ long paramLong(const json& params, const char* key, long def) {
     return std::strtol(s.c_str(), nullptr, 10);
 }
 
+// Split a comma-separated flag value (e.g. "left,right") into trimmed tokens.
+std::vector<std::string> splitCsv(const std::string& s) {
+    std::vector<std::string> out;
+    std::size_t start = 0;
+    while (start <= s.size()) {
+        std::size_t comma = s.find(',', start);
+        std::string tok = s.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+        // trim spaces
+        while (!tok.empty() && tok.front() == ' ') tok.erase(tok.begin());
+        while (!tok.empty() && tok.back() == ' ') tok.pop_back();
+        if (!tok.empty()) out.push_back(tok);
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    return out;
+}
+
 }  // namespace
 
 // ---- IpcServer ------------------------------------------------------------
@@ -583,6 +600,51 @@ std::string IpcServer::dispatch(const std::string& rawRequest) {
             return reply(body);
         }
         return reply(json{{"ok", true}, {"result", infoJson(sr.info)}});
+    }
+
+    auto injectFail = [&](const IpcInjectResult& ir) -> std::string {
+        json body = {{"ok", false},
+                     {"error", {{"code", ir.errorCode.empty() ? ipc::kErrInternal : ir.errorCode},
+                                {"message", ir.errorMessage}}}};
+        if (!ir.unmapped.empty()) body["result"] = {{"unmapped", ir.unmapped}};
+        return reply(body);
+    };
+
+    if (cmd == ipc::kCmdInjectMouse) {
+        IpcMouseAction ma;
+        std::string move = paramStr(params, "move");
+        if (!move.empty()) {
+            int dx = 0, dy = 0;
+            if (sscanf_s(move.c_str(), "%d,%d", &dx, &dy) != 2) {
+                return fail(ipc::kErrBadRequest, "--move must be 'dx,dy'");
+            }
+            ma.hasMove = true;
+            ma.dx = dx;
+            ma.dy = dy;
+        }
+        ma.down = splitCsv(paramStr(params, "down"));
+        ma.up = splitCsv(paramStr(params, "up"));
+        ma.click = splitCsv(paramStr(params, "click"));
+        ma.doubleClick = paramBool(params, "double");
+        ma.wheel = static_cast<int>(paramLong(params, "wheel", 0));
+        ma.pan = static_cast<int>(paramLong(params, "pan", 0));
+        ma.releaseAll = paramBool(params, "release-all");
+        IpcInjectResult ir = host_.ipcInjectMouse(ma);
+        if (!ir.ok) return injectFail(ir);
+        return reply(json{{"ok", true}, {"result", {{"injected", "mouse"}}}});
+    }
+
+    if (cmd == ipc::kCmdInjectKeyboard) {
+        IpcKeyboardAction ka;
+        ka.tap = splitCsv(paramStr(params, "tap"));
+        ka.down = splitCsv(paramStr(params, "down"));
+        ka.up = splitCsv(paramStr(params, "up"));
+        ka.type = paramStr(params, "type");
+        ka.layout = paramStr(params, "layout");
+        ka.releaseAll = paramBool(params, "release-all");
+        IpcInjectResult ir = host_.ipcInjectKeyboard(ka);
+        if (!ir.ok) return injectFail(ir);
+        return reply(json{{"ok", true}, {"result", {{"injected", "keyboard"}}}});
     }
 
     if (cmd == ipc::kCmdGetImage) {

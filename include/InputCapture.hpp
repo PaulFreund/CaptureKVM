@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <string>
 #include <vector>
 #include <array>
 
@@ -38,6 +39,26 @@ public:
     // forwarded to the target — only injected input flows. Thread-safe.
     void setForwardingSuspended(bool suspended) { forwardingSuspended_.store(suspended, std::memory_order_release); }
     [[nodiscard]] bool forwardingSuspended() const noexcept { return forwardingSuspended_.load(std::memory_order_acquire); }
+
+    // ---- Injection API (driven by the IPC automation session) ---------------
+    // These maintain their own injected HID state, independent of the physical hook state,
+    // and publish boot-format reports. Safe to call from the IPC threads.
+    void injectMouseMove(int dx, int dy);                       // relative, split into <=127 chunks
+    void injectMouseButton(std::uint8_t buttonBit, bool down);  // update injected buttons + send
+    void injectMouseWheel(std::int8_t wheel, std::int8_t pan);
+    void releaseInjectedMouse();                                // release all injected buttons
+    void injectKeyUsage(std::uint8_t usage, bool down);         // add/remove a held key + send
+    void injectModifier(std::uint8_t modBit, bool down);
+    void injectKeyTap(std::uint8_t usage, std::uint8_t modifiers);  // mods+key down then up
+    void releaseInjectedKeys();                                 // zero keyboard report
+    void releaseAllInjected();                                  // both mouse buttons and keys
+
+    // Name/usage helpers (static, no state).
+    static std::uint8_t mouseButtonNameToBit(const std::string& name);  // left|right|middle|x1|x2
+    static std::uint8_t modifierNameToBit(const std::string& name);     // ctrl|shift|alt|win|...
+    static std::uint8_t keyNameToUsage(const std::string& name);        // a|enter|f1|usage:0x04|...
+    // Parse "ctrl+alt+del" into a modifier mask + the final non-modifier key usage.
+    static bool parseKeyCombo(const std::string& combo, std::uint8_t& usageOut, std::uint8_t& modsOut);
 
 private:
     static LRESULT CALLBACK keyboardProc(int code, WPARAM wParam, LPARAM lParam);
@@ -102,6 +123,13 @@ private:
     std::atomic<bool> relativeCaptureSuspended_{false};
     std::atomic<bool> forwardingSuspended_{false};
     POINT relativeAnchorPoint_{};
+
+    // Injected HID state (guarded by injectMutex_), kept separate from the physical hook state.
+    std::mutex injectMutex_;
+    std::uint8_t injectedButtons_ = 0;
+    std::uint8_t injectedModifiers_ = 0;
+    std::vector<std::uint8_t> injectedKeys_;
+    void sendInjectedKeyboardLocked();  // build+publish from injected modifiers/keys
     bool cursorHidden_ = false;
     bool cursorClipped_ = false;
     bool skipNextRelativeEvent_ = false;

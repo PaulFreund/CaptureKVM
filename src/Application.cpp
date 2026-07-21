@@ -253,7 +253,7 @@ IpcSessionResult Application::ipcSessionRelease()
     sessionPurpose_.clear();
     sessionPausedReason_.clear();
     applySessionForwarding();
-    // TODO(step 3b): force-release all injected keys/buttons here.
+    inputCaptureManager_.releaseAllInjected();  // fail-safe: drop any held keys/buttons
     logApp("[Session] released");
     IpcSessionResult r;
     r.ok = true;
@@ -278,7 +278,7 @@ IpcSessionResult Application::ipcSessionPause(const std::string& reason)
         sessionPausedReason_ = reason;
         sessionPausedTime_ = std::chrono::steady_clock::now();
         applySessionForwarding();
-        // TODO(step 3b): force-release all injected keys/buttons on pause.
+        inputCaptureManager_.releaseAllInjected();  // hand a clean state back to the human
         logApp("[Session] paused for human (" + reason + ")");
     }
     r.ok = true;
@@ -344,8 +344,166 @@ void Application::checkSessionExpiry()
         sessionPurpose_.clear();
         sessionPausedReason_.clear();
         applySessionForwarding();
-        // TODO(step 3b): force-release injected inputs on expiry.
+        inputCaptureManager_.releaseAllInjected();  // fail-safe: drop any held keys/buttons
     }
+}
+
+namespace
+{
+    std::int8_t clampToInt8(int v)
+    {
+        return static_cast<std::int8_t>(std::clamp(v, -128, 127));
+    }
+}
+
+IpcInjectResult Application::ipcInjectMouse(const IpcMouseAction& a)
+{
+    IpcInjectResult r;
+    {
+        std::lock_guard<std::mutex> lock(sessionMutex_);
+        if (!settings_.remoteControlEnabled)
+        {
+            r.errorCode = "REMOTE_CONTROL_DISABLED";
+            r.errorMessage = "remote control is disabled";
+            return r;
+        }
+        if (sessionState_ != IpcSessionState::AgentActive)
+        {
+            r.errorCode = "NO_ACTIVE_SESSION";
+            r.errorMessage = "acquire an agent-active session first (pckvmctl session acquire)";
+            return r;
+        }
+    }
+
+    if (a.releaseAll)
+    {
+        inputCaptureManager_.releaseInjectedMouse();
+        r.ok = true;
+        return r;
+    }
+
+    // Validate all button names before doing anything (so a typo does not half-execute).
+    auto bitOf = [](const std::string& n) { return InputCaptureManager::mouseButtonNameToBit(n); };
+    for (const auto* list : {&a.down, &a.up, &a.click})
+    {
+        for (const auto& b : *list)
+        {
+            if (bitOf(b) == 0)
+            {
+                r.errorCode = "BAD_REQUEST";
+                r.errorMessage = "unknown mouse button '" + b + "' (use left|right|middle|x1|x2)";
+                return r;
+            }
+        }
+    }
+
+    // Execute atomically: buttons-down -> move -> wheel -> clicks -> buttons-up.
+    for (const auto& b : a.down) inputCaptureManager_.injectMouseButton(bitOf(b), true);
+    if (a.hasMove) inputCaptureManager_.injectMouseMove(a.dx, a.dy);
+    if (a.wheel != 0 || a.pan != 0)
+        inputCaptureManager_.injectMouseWheel(clampToInt8(a.wheel), clampToInt8(a.pan));
+    for (const auto& b : a.click)
+    {
+        const int taps = a.doubleClick ? 2 : 1;
+        for (int i = 0; i < taps; ++i)
+        {
+            inputCaptureManager_.injectMouseButton(bitOf(b), true);
+            inputCaptureManager_.injectMouseButton(bitOf(b), false);
+        }
+    }
+    for (const auto& b : a.up) inputCaptureManager_.injectMouseButton(bitOf(b), false);
+    r.ok = true;
+    return r;
+}
+
+IpcInjectResult Application::ipcInjectKeyboard(const IpcKeyboardAction& a)
+{
+    IpcInjectResult r;
+    {
+        std::lock_guard<std::mutex> lock(sessionMutex_);
+        if (!settings_.remoteControlEnabled)
+        {
+            r.errorCode = "REMOTE_CONTROL_DISABLED";
+            r.errorMessage = "remote control is disabled";
+            return r;
+        }
+        if (sessionState_ != IpcSessionState::AgentActive)
+        {
+            r.errorCode = "NO_ACTIVE_SESSION";
+            r.errorMessage = "acquire an agent-active session first (pckvmctl session acquire)";
+            return r;
+        }
+    }
+
+    if (a.releaseAll)
+    {
+        inputCaptureManager_.releaseInjectedKeys();
+        r.ok = true;
+        return r;
+    }
+
+    // Resolve a hold token to either a modifier bit or a key usage.
+    auto resolveHold = [](const std::string& tok, std::uint8_t& mod, std::uint8_t& usage) -> bool {
+        mod = InputCaptureManager::modifierNameToBit(tok);
+        if (mod != 0) { usage = 0; return true; }
+        usage = InputCaptureManager::keyNameToUsage(tok);
+        return usage != 0;
+    };
+
+    // Validate everything first.
+    for (const auto* list : {&a.down, &a.up})
+    {
+        for (const auto& t : *list)
+        {
+            std::uint8_t m = 0, u = 0;
+            if (!resolveHold(t, m, u))
+            {
+                r.errorCode = "BAD_REQUEST";
+                r.errorMessage = "unknown key or modifier '" + t + "'";
+                return r;
+            }
+        }
+    }
+    for (const auto& combo : a.tap)
+    {
+        std::uint8_t u = 0, m = 0;
+        if (!InputCaptureManager::parseKeyCombo(combo, u, m))
+        {
+            r.errorCode = "BAD_REQUEST";
+            r.errorMessage = "unknown key combo '" + combo + "'";
+            return r;
+        }
+    }
+    if (!a.type.empty())
+    {
+        r.errorCode = "NOT_IMPLEMENTED";
+        r.errorMessage = "--type is not wired up yet; use --tap/--down/--up for now";
+        return r;
+    }
+
+    // Execute: hold-down -> taps -> release-up.
+    for (const auto& t : a.down)
+    {
+        std::uint8_t m = 0, u = 0;
+        resolveHold(t, m, u);
+        if (m != 0) inputCaptureManager_.injectModifier(m, true);
+        else inputCaptureManager_.injectKeyUsage(u, true);
+    }
+    for (const auto& combo : a.tap)
+    {
+        std::uint8_t u = 0, m = 0;
+        InputCaptureManager::parseKeyCombo(combo, u, m);
+        inputCaptureManager_.injectKeyTap(u, m);
+    }
+    for (const auto& t : a.up)
+    {
+        std::uint8_t m = 0, u = 0;
+        resolveHold(t, m, u);
+        if (m != 0) inputCaptureManager_.injectModifier(m, false);
+        else inputCaptureManager_.injectKeyUsage(u, false);
+    }
+    r.ok = true;
+    return r;
 }
 
 int Application::run()

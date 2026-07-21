@@ -77,6 +77,39 @@ struct IpcSessionResult {
     IpcSessionInfo info;
 };
 
+// ---- Injection actions ------------------------------------------------------
+// One inject-mouse invocation, executed atomically in a fixed order:
+// buttons-down -> move -> wheel/pan -> buttons-up (so a drag is expressible in one call).
+struct IpcMouseAction {
+    bool hasMove = false;
+    int dx = 0, dy = 0;
+    std::vector<std::string> down;   // buttons to press and hold
+    std::vector<std::string> up;     // buttons to release
+    std::vector<std::string> click;  // buttons to press+release
+    bool doubleClick = false;
+    int wheel = 0;
+    int pan = 0;
+    bool releaseAll = false;         // release every injected button
+};
+
+// One inject-keyboard invocation. tap combos are pressed/released around any held modifiers.
+struct IpcKeyboardAction {
+    std::vector<std::string> tap;    // each entry a combo, e.g. "ctrl+alt+del" or "a"
+    std::vector<std::string> down;   // keys/modifiers to hold
+    std::vector<std::string> up;     // keys/modifiers to release
+    std::string type;                // literal text to type (layout-mapped)
+    std::string layout;              // per-call layout override ("de"|"us"); empty = configured
+    bool releaseAll = false;         // zero report — release everything
+};
+
+struct IpcInjectResult {
+    bool ok = false;
+    std::string errorCode;
+    std::string errorMessage;
+    // For --type: characters that could not be mapped to the target layout.
+    std::vector<std::string> unmapped;
+};
+
 // A locked copy of one video frame: top-down BGRA, ready for WIC to encode.
 struct IpcFrame {
     std::uint32_t width = 0;
@@ -107,4 +140,9 @@ public:
     virtual IpcSessionResult ipcSessionPause(const std::string& reason) = 0;
     virtual IpcSessionResult ipcSessionResume() = 0;
     virtual IpcSessionInfo ipcSessionStatus() = 0;
+
+    // Injection — permitted only while an agent-active session is held. Return an error
+    // (with code) otherwise.
+    virtual IpcInjectResult ipcInjectMouse(const IpcMouseAction& action) = 0;
+    virtual IpcInjectResult ipcInjectKeyboard(const IpcKeyboardAction& action) = 0;
 };
