@@ -50,6 +50,9 @@ struct AppSettings {
     HotkeyConfig menuHotkey;
     // Operator take-back / hand-back hotkey. Per-instance so each target can dodge its own
     // conflicts (e.g. SINA already uses Ctrl+Alt+P). Default: Ctrl+Alt+N.
+    // WARNING (German/QWERTZ): AltGr is delivered as Ctrl+Alt, so a Ctrl+Alt hotkey whose key has
+    // an AltGr glyph (Q=@, E=EUR, etc.) can be triggered by ordinary typing. The default 'N' has no
+    // AltGr glyph and is safe; avoid Ctrl+Alt + an AltGr-bearing letter when reconfiguring.
     HotkeyConfig pauseHotkey;
 };
 

@@ -161,7 +161,7 @@ private:
     void stopExpiryWatchdog();
     void checkRenderStall();        // release a session if the render/UI thread (reclaim path) stalls
     void forceReleaseSessionForOperator(const std::string& reason);  // operator hard release
-    void pauseForHumanLocked(const std::string& reason, bool requiresHuman);  // AgentActive -> PausedForHuman
+    void pauseForHumanLocked(const std::string& reason, bool requiresHuman, bool byOperator = false);
     void resumeLocked();                                  // PausedForHuman -> AgentActive (lock held)
     void toggleSessionPauseFromHost();  // operator take-back/hand-back hotkey (UI thread)
     IpcSessionInfo sessionInfoLocked() const;  // build info while holding sessionMutex_
@@ -173,6 +173,9 @@ private:
     // operator's hotkey may resume — an agent `session resume` over IPC is refused, so a
     // misbehaving/injected agent cannot lift its own human checkpoint.
     bool sessionResumeRequiresHuman_ = false;
+    // An operator take-back (Ctrl+Alt+N) is sticky: it never auto-expires back to an agent-acquirable
+    // Idle, so a walked-away operator's control can't silently revert to the agent.
+    bool pauseByOperator_ = false;
     int sessionTtlSeconds_ = 0;
     std::chrono::steady_clock::time_point sessionAcquiredTime_{};
     std::chrono::steady_clock::time_point sessionPausedTime_{};

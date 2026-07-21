@@ -221,7 +221,7 @@ void Application::applySessionForwarding()
 // Shared, lock-held session transitions (caller holds sessionMutex_). Used by the IPC
 // pause/resume/request-human paths and the operator take-back hotkey so the behaviour is
 // identical however the transition is triggered.
-void Application::pauseForHumanLocked(const std::string& reason, bool requiresHuman)
+void Application::pauseForHumanLocked(const std::string& reason, bool requiresHuman, bool byOperator)
 {
     if (sessionState_ != IpcSessionState::AgentActive)
     {
@@ -230,6 +230,7 @@ void Application::pauseForHumanLocked(const std::string& reason, bool requiresHu
     sessionState_ = IpcSessionState::PausedForHuman;
     sessionPausedReason_ = reason;
     sessionResumeRequiresHuman_ = requiresHuman;
+    pauseByOperator_ = byOperator;  // an operator take-back is sticky; it must not auto-expire
     sessionPausedTime_ = std::chrono::steady_clock::now();
     applySessionForwarding();
     inputCaptureManager_.releaseAllInjected();  // hand a clean device state back to the human
@@ -259,7 +260,7 @@ void Application::toggleSessionPauseFromHost()
     std::lock_guard<std::mutex> lock(sessionMutex_);
     if (sessionState_ == IpcSessionState::AgentActive)
     {
-        pauseForHumanLocked("operator took control", /*requiresHuman=*/true);
+        pauseForHumanLocked("operator took control", /*requiresHuman=*/true, /*byOperator=*/true);
     }
     else if (sessionState_ == IpcSessionState::PausedForHuman)
     {
@@ -465,8 +466,11 @@ void Application::checkSessionExpiry()
             expire = true;
         }
     }
-    else if (sessionState_ == IpcSessionState::PausedForHuman)
+    else if (sessionState_ == IpcSessionState::PausedForHuman && !pauseByOperator_)
     {
+        // An operator take-back is sticky — control stays with the operator until they hand back or
+        // release, so it never reverts to the agent. Only an agent-initiated pause (request-human /
+        // session pause) self-expires after being forgotten.
         if (std::chrono::duration_cast<std::chrono::seconds>(now - sessionPausedTime_).count() >= kMaxPauseSeconds)
         {
             expire = true;
