@@ -38,6 +38,7 @@ public:
     IpcSessionResult ipcSessionRelease() override;
     IpcSessionResult ipcSessionPause(const std::string& reason) override;
     IpcSessionResult ipcSessionResume() override;
+    IpcSessionResult ipcRequestHuman(const std::string& reason) override;
     IpcSessionInfo ipcSessionStatus() override;
     IpcInjectResult ipcInjectMouse(const IpcMouseAction& action) override;
     IpcInjectResult ipcInjectKeyboard(const IpcKeyboardAction& action) override;
@@ -151,7 +152,7 @@ private:
     // from the render loop (TTL/pause-timeout expiry).
     void applySessionForwarding();  // reflect state onto the input manager + refresh snapshot
     void checkSessionExpiry();      // called each frame: enforce TTL and max-pause timeout
-    void pauseForHumanLocked(const std::string& reason);  // AgentActive -> PausedForHuman (lock held)
+    void pauseForHumanLocked(const std::string& reason, bool requiresHuman);  // AgentActive -> PausedForHuman
     void resumeLocked();                                  // PausedForHuman -> AgentActive (lock held)
     void toggleSessionPauseFromHost();  // operator take-back/hand-back hotkey (UI thread)
     IpcSessionInfo sessionInfoLocked() const;  // build info while holding sessionMutex_
@@ -159,6 +160,10 @@ private:
     IpcSessionState sessionState_ = IpcSessionState::Idle;
     std::string sessionPurpose_;
     std::string sessionPausedReason_;
+    // When paused for a human-required reason (request-human or an operator take-back), only the
+    // operator's hotkey may resume — an agent `session resume` over IPC is refused, so a
+    // misbehaving/injected agent cannot lift its own human checkpoint.
+    bool sessionResumeRequiresHuman_ = false;
     int sessionTtlSeconds_ = 0;
     std::chrono::steady_clock::time_point sessionAcquiredTime_{};
     std::chrono::steady_clock::time_point sessionPausedTime_{};

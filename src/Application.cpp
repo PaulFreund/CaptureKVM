@@ -221,7 +221,7 @@ void Application::applySessionForwarding()
 // Shared, lock-held session transitions (caller holds sessionMutex_). Used by the IPC
 // pause/resume/request-human paths and the operator take-back hotkey so the behaviour is
 // identical however the transition is triggered.
-void Application::pauseForHumanLocked(const std::string& reason)
+void Application::pauseForHumanLocked(const std::string& reason, bool requiresHuman)
 {
     if (sessionState_ != IpcSessionState::AgentActive)
     {
@@ -229,6 +229,7 @@ void Application::pauseForHumanLocked(const std::string& reason)
     }
     sessionState_ = IpcSessionState::PausedForHuman;
     sessionPausedReason_ = reason;
+    sessionResumeRequiresHuman_ = requiresHuman;
     sessionPausedTime_ = std::chrono::steady_clock::now();
     applySessionForwarding();
     inputCaptureManager_.releaseAllInjected();  // hand a clean device state back to the human
@@ -245,6 +246,7 @@ void Application::resumeLocked()
     sessionAcquiredTime_ += (std::chrono::steady_clock::now() - sessionPausedTime_);
     sessionState_ = IpcSessionState::AgentActive;
     sessionPausedReason_.clear();
+    sessionResumeRequiresHuman_ = false;
     applySessionForwarding();
     logApp("[Session] resumed");
 }
@@ -257,10 +259,15 @@ void Application::toggleSessionPauseFromHost()
     std::lock_guard<std::mutex> lock(sessionMutex_);
     if (sessionState_ == IpcSessionState::AgentActive)
     {
-        pauseForHumanLocked("operator took control (Ctrl+Alt+P)");
+        pauseForHumanLocked("operator took control (Ctrl+Alt+P)", /*requiresHuman=*/true);
     }
     else if (sessionState_ == IpcSessionState::PausedForHuman)
     {
+        // Release any physically-held keys (notably the Ctrl+Alt of this hand-back combo) on the
+        // target while forwarding is still active, so nothing stays stuck down once we resume and
+        // the key-ups get dropped. clearModifierState publishes a zeroed report here (it only
+        // suppresses that publish once forwarding is suspended).
+        inputCaptureManager_.clearModifierState();
         resumeLocked();
     }
 }
@@ -322,7 +329,8 @@ IpcSessionResult Application::ipcSessionPause(const std::string& reason)
         r.info = sessionInfoLocked();
         return r;
     }
-    pauseForHumanLocked(reason);  // no-op unless AgentActive
+    // `session pause` is an agent self-pause, so the agent may resume it (requiresHuman=false).
+    pauseForHumanLocked(reason, /*requiresHuman=*/false);  // no-op unless AgentActive
     r.ok = true;
     r.info = sessionInfoLocked();
     return r;
@@ -339,7 +347,47 @@ IpcSessionResult Application::ipcSessionResume()
         r.info = sessionInfoLocked();
         return r;
     }
+    if (sessionResumeRequiresHuman_)
+    {
+        // A request-human or operator take-back can only be lifted by the operator's hotkey, so
+        // an agent cannot un-pause its own human checkpoint over IPC.
+        r.errorCode = "RESUME_REQUIRES_HUMAN";
+        r.errorMessage = "this pause can only be lifted by the operator (Ctrl+Alt+P)";
+        r.info = sessionInfoLocked();
+        return r;
+    }
     resumeLocked();
+    r.ok = true;
+    r.info = sessionInfoLocked();
+    return r;
+}
+
+IpcSessionResult Application::ipcRequestHuman(const std::string& reason)
+{
+    std::lock_guard<std::mutex> lock(sessionMutex_);
+    IpcSessionResult r;
+    if (sessionState_ == IpcSessionState::Idle)
+    {
+        r.errorCode = "NO_SESSION";
+        r.errorMessage = "no active session; acquire one before requesting a human";
+        r.info = sessionInfoLocked();
+        return r;
+    }
+    if (sessionState_ == IpcSessionState::AgentActive)
+    {
+        pauseForHumanLocked(reason, /*requiresHuman=*/true);
+    }
+    else
+    {
+        // Already paused (e.g. by an operator take-back or a prior request): surface the current
+        // ask by refreshing the reason + max-pause window, and mark it human-required. Do NOT
+        // re-run the AgentActive->Paused transition (that would falsely re-pause a just-resumed
+        // session on a racing re-invoke).
+        sessionPausedReason_ = reason;
+        sessionResumeRequiresHuman_ = true;
+        sessionPausedTime_ = std::chrono::steady_clock::now();
+        logApp("[Session] request-human reason updated (" + reason + ")");
+    }
     r.ok = true;
     r.info = sessionInfoLocked();
     return r;

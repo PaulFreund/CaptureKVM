@@ -805,10 +805,10 @@ std::string IpcServer::dispatch(const std::string& rawRequest) {
 
     if (cmd == ipc::kCmdRequestHuman) {
         // The agent asks the operator to take over a step it must not do itself (password,
-        // 2FA, consent). Same state transition as `session pause`, named for intent; the
-        // reason is shown in the on-screen banner. The client then waits for the operator to
-        // hand control back (Ctrl+Alt+P or `session resume`).
-        IpcSessionResult sr = host_.ipcSessionPause(paramStr(params, "reason"));
+        // 2FA, consent). Flags the pause as human-required (only the operator's hotkey lifts
+        // it) and refreshes the reason so the banner shows the current ask. The client then
+        // waits for the operator to hand control back with Ctrl+Alt+P.
+        IpcSessionResult sr = host_.ipcRequestHuman(paramStr(params, "reason"));
         json info = {
             {"state", IpcSessionStateName(sr.info.state)},
             {"purpose", sr.info.purpose},

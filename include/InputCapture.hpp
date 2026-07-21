@@ -144,6 +144,7 @@ private:
     bool leftWin_ = false;
     bool rightWin_ = false;
     bool menuChordLatched_ = false;
+    bool pauseHotkeyLatched_ = false;  // edge latch so a held Ctrl+Alt+P fires once, not per repeat
     std::atomic<bool> relativeCaptureSuspended_{false};
     std::atomic<bool> forwardingSuspended_{false};
     POINT relativeAnchorPoint_{};

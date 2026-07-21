@@ -468,19 +468,28 @@ LRESULT CALLBACK InputCaptureManager::mouseProc(int code, WPARAM wParam, LPARAM 
 
 bool InputCaptureManager::checkPauseHotkey(WPARAM wParam, const KBDLLHOOKSTRUCT& data)
 {
-    // Only meaningful while a session exists — otherwise let Ctrl+Alt+P pass through untouched.
-    if (!sessionActive_.load(std::memory_order_acquire))
-    {
-        return false;
-    }
-    const bool keyDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
-    if (!keyDown || (data.flags & LLKHF_INJECTED) != 0)
-    {
-        return false;
-    }
     if (static_cast<UINT>(data.vkCode) != kPauseHotkeyVirtualKey)
     {
         return false;
+    }
+    const bool active = sessionActive_.load(std::memory_order_acquire);
+    const bool keyUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
+    if (keyUp)
+    {
+        // Release the latch so the next physical press can fire again; consume the matching
+        // up only if we consumed its down (keeps a lone P-up from leaking to host/target).
+        const bool wasLatched = pauseHotkeyLatched_;
+        pauseHotkeyLatched_ = false;
+        return active && wasLatched;
+    }
+    const bool keyDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
+    if (!keyDown || (data.flags & LLKHF_INJECTED) != 0 || !active)
+    {
+        return false;
+    }
+    if (pauseHotkeyLatched_)
+    {
+        return true;  // OS auto-repeat while held: consume but do not toggle again
     }
     // Read the modifiers live: while forwarding is suspended we don't track them ourselves.
     const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
@@ -489,6 +498,7 @@ bool InputCaptureManager::checkPauseHotkey(WPARAM wParam, const KBDLLHOOKSTRUCT&
     {
         return false;
     }
+    pauseHotkeyLatched_ = true;  // fire exactly once per physical press
     if (HWND target = targetWindow_.load(std::memory_order_acquire))
     {
         PostMessage(target, WM_INPUT_CAPTURE_TOGGLE_PAUSE, 0, 0);
@@ -895,6 +905,7 @@ void InputCaptureManager::resetKeyboardState()
     leftCtrl_ = rightCtrl_ = leftShift_ = rightShift_ = false;
     leftAlt_ = rightAlt_ = leftWin_ = rightWin_ = false;
     menuChordLatched_ = false;
+    pauseHotkeyLatched_ = false;
     skipNextRelativeEvent_ = false;
     leftButtonDown_ = rightButtonDown_ = middleButtonDown_ = false;
     xButton1Down_ = xButton2Down_ = false;
@@ -1438,6 +1449,10 @@ void InputCaptureManager::injectMouseMove(int dx, int dy)
             static_cast<std::uint8_t>(dy8),
             0, 0};
         streamer_.publishMouseReport(report);
+        // Stop promptly if the session paused/ended mid-move so injectMutex_ frees quickly: a
+        // pause (operator take-back) blocks on it to release held input, and without this a long
+        // clamped move could hold it — and thus stall the take-back — for over a second.
+        if (!forwardingSuspended_.load(std::memory_order_acquire)) break;
         Sleep(injectReportDelayMs_.load(std::memory_order_acquire));
     } while (dx != 0 || dy != 0);
 }

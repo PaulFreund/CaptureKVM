@@ -139,6 +139,10 @@ public:
     virtual IpcSessionResult ipcSessionRelease() = 0;
     virtual IpcSessionResult ipcSessionPause(const std::string& reason) = 0;
     virtual IpcSessionResult ipcSessionResume() = 0;
+    // Agent asks the operator to take over a step. Like pause, but flags the pause as
+    // human-required (only the operator's hotkey may lift it) and refreshes the reason/timer
+    // even if already paused, so the current ask is what the banner shows.
+    virtual IpcSessionResult ipcRequestHuman(const std::string& reason) = 0;
     virtual IpcSessionInfo ipcSessionStatus() = 0;
 
     // Injection — permitted only while an agent-active session is held. Return an error
