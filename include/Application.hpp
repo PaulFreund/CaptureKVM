@@ -16,6 +16,7 @@
 #include <Windows.h>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -158,6 +159,8 @@ private:
     void checkSessionExpiry();      // enforce TTL and max-pause timeout
     void startExpiryWatchdog();     // run checkSessionExpiry on a thread independent of the render loop
     void stopExpiryWatchdog();
+    void checkRenderStall();        // release a session if the render/UI thread (reclaim path) stalls
+    void forceReleaseSessionForOperator(const std::string& reason);  // operator hard release
     void pauseForHumanLocked(const std::string& reason, bool requiresHuman);  // AgentActive -> PausedForHuman
     void resumeLocked();                                  // PausedForHuman -> AgentActive (lock held)
     void toggleSessionPauseFromHost();  // operator take-back/hand-back hotkey (UI thread)
@@ -176,6 +179,8 @@ private:
     static constexpr int kMaxPauseSeconds = 900;   // a forgotten paused session self-releases
     static constexpr int kDefaultTtlSeconds = 300;
     static constexpr int kMaxTtlSeconds = 900;     // hard ceiling on an agent-requested lease TTL
+    static constexpr int kRenderStallReleaseMs = 1500;  // release a session if the UI thread stalls this long
     std::thread expiryWatchdog_;                   // enforces the lease TTL off the render thread
     std::atomic<bool> watchdogRunning_{false};
+    std::atomic<std::int64_t> lastRenderActivityMs_{0};  // render-loop heartbeat for the stall detector
 };

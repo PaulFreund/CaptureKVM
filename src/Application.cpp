@@ -494,6 +494,7 @@ void Application::startExpiryWatchdog()
         while (watchdogRunning_.load(std::memory_order_acquire))
         {
             checkSessionExpiry();  // thread-safe (locks sessionMutex_); independent of the render loop
+            checkRenderStall();    // release the session if the reclaim/UI thread has stalled
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
         }
     });
@@ -508,6 +509,54 @@ void Application::stopExpiryWatchdog()
     if (expiryWatchdog_.joinable())
     {
         expiryWatchdog_.join();
+    }
+}
+
+void Application::forceReleaseSessionForOperator(const std::string& reason)
+{
+    // Operator-authorized hard release: ends any session regardless of a human-required hold (that
+    // guard only stops the AGENT from releasing). Used when the operator takes full control by other
+    // means (e.g. disabling input capture).
+    std::lock_guard<std::mutex> lock(sessionMutex_);
+    if (sessionState_ == IpcSessionState::Idle)
+    {
+        return;
+    }
+    logApp("[Session] force-released by operator (" + reason + ")");
+    sessionState_ = IpcSessionState::Idle;
+    sessionPurpose_.clear();
+    sessionPausedReason_.clear();
+    sessionResumeRequiresHuman_ = false;
+    applySessionForwarding();
+    inputCaptureManager_.releaseAllInjected();
+}
+
+void Application::checkRenderStall()
+{
+    const std::int64_t last = lastRenderActivityMs_.load(std::memory_order_acquire);
+    if (last == 0)
+    {
+        return;  // render loop hasn't started yet
+    }
+    const std::int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now().time_since_epoch())
+                                   .count();
+    if (nowMs - last < kRenderStallReleaseMs)
+    {
+        return;  // render loop is healthy
+    }
+    std::lock_guard<std::mutex> lock(sessionMutex_);
+    if (sessionState_ == IpcSessionState::AgentActive)
+    {
+        // The render/UI thread hosts the take-back hotkey and the banner. If it has stalled, the
+        // operator cannot reclaim or even see the state, so the agent must not keep control.
+        logApp("[Session] render/UI thread stalled; releasing session for safety");
+        sessionState_ = IpcSessionState::Idle;
+        sessionPurpose_.clear();
+        sessionPausedReason_.clear();
+        sessionResumeRequiresHuman_ = false;
+        applySessionForwarding();
+        inputCaptureManager_.releaseAllInjected();
     }
 }
 
@@ -1542,6 +1591,12 @@ void Application::setInputCaptureEnabled(bool enabled)
     settings_.inputCaptureEnabled = enabled;
     savePersistentSettings();
     logApp(std::string("[App] Input capture toggled -> ") + (settings_.inputCaptureEnabled ? "enabled" : "disabled"));
+    if (!enabled)
+    {
+        // Disabling capture tears down the take-back hook; end any agent session first so the agent
+        // can never be left injecting while the operator has no armed hotkey to reclaim with.
+        forceReleaseSessionForOperator("input capture disabled");
+    }
     applyInputCaptureSetting();
 }
 
@@ -1731,6 +1786,14 @@ void Application::processPendingSourceDimensions()
 
 void Application::renderFrame(bool forcePresent)
 {
+    // Render-loop heartbeat: the watchdog uses this to detect a stalled UI thread (which hosts the
+    // take-back hotkey + banner) and force-release any agent session so control cannot be held while
+    // the operator's reclaim path is frozen.
+    lastRenderActivityMs_.store(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count(),
+        std::memory_order_release);
     processPendingSourceDimensions();
     overlay_.newFrame();
     overlay_.buildUI(*this);
