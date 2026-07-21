@@ -259,17 +259,40 @@ void Application::toggleSessionPauseFromHost()
     std::lock_guard<std::mutex> lock(sessionMutex_);
     if (sessionState_ == IpcSessionState::AgentActive)
     {
-        pauseForHumanLocked("operator took control (Ctrl+Alt+P)", /*requiresHuman=*/true);
+        pauseForHumanLocked("operator took control", /*requiresHuman=*/true);
     }
     else if (sessionState_ == IpcSessionState::PausedForHuman)
     {
-        // Release any physically-held keys (notably the Ctrl+Alt of this hand-back combo) on the
+        // Release any physically-held modifier keys (notably those of this hand-back combo) on the
         // target while forwarding is still active, so nothing stays stuck down once we resume and
         // the key-ups get dropped. clearModifierState publishes a zeroed report here (it only
         // suppresses that publish once forwarding is suspended).
         inputCaptureManager_.clearModifierState();
         resumeLocked();
     }
+}
+
+std::string Application::pauseHotkeyLabel() const
+{
+    // settings_ is only mutated on the UI thread (startup + overlay), same thread as the banner.
+    const HotkeyConfig& h = settings_.pauseHotkey;
+    std::string s;
+    if (h.requireCtrl) s += "Ctrl+";
+    if (h.requireShift) s += "Shift+";
+    if (h.requireAlt) s += "Alt+";
+    if (h.requireWin) s += "Win+";
+    const unsigned vk = h.virtualKey;
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9'))
+    {
+        s += static_cast<char>(vk);
+    }
+    else
+    {
+        std::ostringstream oss;
+        oss << "VK_0x" << std::uppercase << std::hex << std::setw(2) << std::setfill('0') << vk;
+        s += oss.str();
+    }
+    return s;
 }
 
 IpcSessionResult Application::ipcSessionAcquire(int ttlSeconds, const std::string& purpose)
@@ -1169,6 +1192,10 @@ void Application::loadPersistentSettings()
     {
         settings_.menuHotkey = SettingsManager::defaultMenuHotkey();
     }
+    if (settings_.pauseHotkey.virtualKey == 0)
+    {
+        settings_.pauseHotkey = SettingsManager::defaultPauseHotkey();
+    }
     if (settings_.serialBaudRate == 0)
     {
         settings_.serialBaudRate = kSerialBaudRateDefault;
@@ -1180,6 +1207,11 @@ void Application::loadPersistentSettings()
     settings_.mouseAbsoluteMode = false;
     inputCaptureManager_.setAbsoluteMode(settings_.mouseAbsoluteMode);
     inputCaptureManager_.setInjectReportDelayMs(settings_.injectReportDelayMs);
+    inputCaptureManager_.setPauseHotkey(settings_.pauseHotkey.virtualKey,
+                                        settings_.pauseHotkey.requireCtrl,
+                                        settings_.pauseHotkey.requireShift,
+                                        settings_.pauseHotkey.requireAlt,
+                                        settings_.pauseHotkey.requireWin);
     audioEnabled_ = shouldEnableCaptureAudio();
 }
 

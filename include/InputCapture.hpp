@@ -51,6 +51,17 @@ public:
     // pause/resume. Thread-safe.
     void setSessionActive(bool active) { sessionActive_.store(active, std::memory_order_release); }
 
+    // Configure the operator take-back / hand-back hotkey (per-instance, so each target can avoid
+    // its own conflicts). Modifiers are matched exactly. Thread-safe.
+    void setPauseHotkey(UINT vk, bool ctrl, bool shift, bool alt, bool win)
+    {
+        pauseHotkeyVk_.store(vk, std::memory_order_release);
+        pauseReqCtrl_.store(ctrl, std::memory_order_release);
+        pauseReqShift_.store(shift, std::memory_order_release);
+        pauseReqAlt_.store(alt, std::memory_order_release);
+        pauseReqWin_.store(win, std::memory_order_release);
+    }
+
     // ---- Injection API (driven by the IPC automation session) ---------------
     // These maintain their own injected HID state, independent of the physical hook state,
     // and publish boot-format reports. Safe to call from the IPC threads.
@@ -125,6 +136,12 @@ private:
     std::atomic<bool> relativeCaptureActive_{false};
     std::atomic<bool> sessionActive_{false};        // a session (agent/paused) exists; gates take-back hotkey
     std::atomic<unsigned> injectReportDelayMs_{8};  // pacing between injected reports; see setter
+    // Take-back hotkey config (default Ctrl+Shift+P); set from AppSettings::pauseHotkey.
+    std::atomic<UINT> pauseHotkeyVk_{'P'};
+    std::atomic<bool> pauseReqCtrl_{true};
+    std::atomic<bool> pauseReqShift_{true};
+    std::atomic<bool> pauseReqAlt_{false};
+    std::atomic<bool> pauseReqWin_{false};
     HHOOK keyboardHook_ = nullptr;
     HHOOK mouseHook_ = nullptr;
     POINT lastMousePoint_{};

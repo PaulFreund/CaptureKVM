@@ -135,18 +135,19 @@ void OverlayUI::drawSessionBanner(Application& app)
 
     if (ImGui::Begin("##session_banner", nullptr, flags))
     {
+        const std::string hk = app.pauseHotkeyLabel();
         std::string text;
         if (agent)
         {
             text = "CLAUDE IS DRIVING";
             if (!info.purpose.empty()) text += "  -  " + info.purpose;
-            text += "      |  Ctrl+Alt+P to take control";
+            text += "      |  " + hk + " to take control";
         }
         else
         {
             text = "PAUSED - YOU HAVE CONTROL";
             if (!info.pausedReason.empty()) text += "  -  " + info.pausedReason;
-            text += "      |  Ctrl+Alt+P to hand back";
+            text += "      |  " + hk + " to hand back";
         }
         const ImVec2 sz = ImGui::CalcTextSize(text.c_str());
         const ImVec2 win = ImGui::GetWindowSize();

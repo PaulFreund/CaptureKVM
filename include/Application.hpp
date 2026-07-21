@@ -43,6 +43,9 @@ public:
     IpcInjectResult ipcInjectMouse(const IpcMouseAction& action) override;
     IpcInjectResult ipcInjectKeyboard(const IpcKeyboardAction& action) override;
 
+    // The configured take-back hotkey as a readable label (e.g. "Ctrl+Shift+P"), for the banner.
+    std::string pauseHotkeyLabel() const;
+
 private:
     friend class OverlayUI;
     struct CpuFrame {

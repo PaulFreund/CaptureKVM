@@ -48,6 +48,9 @@ struct AppSettings {
     // correct. Default 8 = safe on un-flashed bridges.
     unsigned int injectReportDelayMs = 8;
     HotkeyConfig menuHotkey;
+    // Operator take-back / hand-back hotkey. Per-instance so each target can dodge its own
+    // conflicts (e.g. SINA already uses Ctrl+Alt+P). Default: Ctrl+Shift+P.
+    HotkeyConfig pauseHotkey;
 };
 
 class SettingsManager {
@@ -60,6 +63,7 @@ public:
     [[nodiscard]] const std::filesystem::path& settingsFile() const noexcept { return settingsFile_; }
 
     static HotkeyConfig defaultMenuHotkey();
+    static HotkeyConfig defaultPauseHotkey();
 
 private:
     std::filesystem::path settingsFile_;

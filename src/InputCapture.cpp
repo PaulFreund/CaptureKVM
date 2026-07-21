@@ -41,8 +41,6 @@ namespace
     }
 
     constexpr UINT kMenuHotkeyVirtualKey = 'M';
-    // Operator take-back / resume hotkey: Ctrl+Alt+P (with the P key here; Ctrl+Alt read live).
-    constexpr UINT kPauseHotkeyVirtualKey = 'P';
 
     bool isMenuModifierKey(UINT vk)
     {
@@ -468,7 +466,7 @@ LRESULT CALLBACK InputCaptureManager::mouseProc(int code, WPARAM wParam, LPARAM 
 
 bool InputCaptureManager::checkPauseHotkey(WPARAM wParam, const KBDLLHOOKSTRUCT& data)
 {
-    if (static_cast<UINT>(data.vkCode) != kPauseHotkeyVirtualKey)
+    if (static_cast<UINT>(data.vkCode) != pauseHotkeyVk_.load(std::memory_order_acquire))
     {
         return false;
     }
@@ -491,10 +489,16 @@ bool InputCaptureManager::checkPauseHotkey(WPARAM wParam, const KBDLLHOOKSTRUCT&
     {
         return true;  // OS auto-repeat while held: consume but do not toggle again
     }
-    // Read the modifiers live: while forwarding is suspended we don't track them ourselves.
+    // Read the modifiers live (we don't track them while forwarding is suspended) and require an
+    // exact match against the configured combo, so a superset (e.g. also holding Alt) won't fire.
     const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
     const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-    if (!ctrl || !alt)
+    const bool win = ((GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) != 0;
+    if (ctrl != pauseReqCtrl_.load(std::memory_order_acquire) ||
+        shift != pauseReqShift_.load(std::memory_order_acquire) ||
+        alt != pauseReqAlt_.load(std::memory_order_acquire) ||
+        win != pauseReqWin_.load(std::memory_order_acquire))
     {
         return false;
     }

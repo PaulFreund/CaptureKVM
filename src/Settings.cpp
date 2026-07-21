@@ -234,9 +234,9 @@ namespace
         return true;
     }
 
-    void parseMenuHotkey(const std::string& content, HotkeyConfig& hotkey)
+    void parseHotkey(const std::string& content, const char* keyName, HotkeyConfig& hotkey)
     {
-        const std::string key = makeQuotedKey("menuHotkey");
+        const std::string key = makeQuotedKey(keyName);
         auto pos = content.find(key);
         if (pos == std::string::npos)
         {
@@ -360,6 +360,19 @@ HotkeyConfig SettingsManager::defaultMenuHotkey()
     return config;
 }
 
+HotkeyConfig SettingsManager::defaultPauseHotkey()
+{
+    HotkeyConfig config;
+    config.virtualKey = 'P';
+    config.chordVirtualKey = 0;
+    config.requireCtrl = true;
+    config.requireRightCtrl = false;
+    config.requireShift = true;   // Ctrl+Shift+P (Ctrl+Alt+P collides with SINA)
+    config.requireAlt = false;
+    config.requireWin = false;
+    return config;
+}
+
 std::filesystem::path SettingsManager::determineSettingsPath()
 {
     wchar_t buffer[MAX_PATH];
@@ -438,7 +451,12 @@ AppSettings SettingsManager::load()
     tryParseBool(content, "remoteControlEnabled", settings.remoteControlEnabled);
     tryParseBool(content, "bridgeAbsoluteMouse", settings.bridgeAbsoluteMouse);
     tryParseUInt(content, "injectReportDelayMs", settings.injectReportDelayMs);
-    parseMenuHotkey(content, settings.menuHotkey);
+    parseHotkey(content, "menuHotkey", settings.menuHotkey);
+    parseHotkey(content, "pauseHotkey", settings.pauseHotkey);
+    if (settings.pauseHotkey.virtualKey == 0)
+    {
+        settings.pauseHotkey = defaultPauseHotkey();  // absent in older settings files
+    }
 
     const bool legacyMenuHotkey =
         settings.menuHotkey.virtualKey == VK_INSERT &&
@@ -515,6 +533,19 @@ void SettingsManager::save(const AppSettings& settings) const
     file << "    \"requireShift\": " << (settings.menuHotkey.requireShift ? "true" : "false") << ",\n";
     file << "    \"requireAlt\": " << (settings.menuHotkey.requireAlt ? "true" : "false") << ",\n";
     file << "    \"requireWin\": " << (settings.menuHotkey.requireWin ? "true" : "false") << "\n";
+    file << "  },\n";
+    file << "  \"pauseHotkey\": {\n";
+    file << "    \"virtualKey\": \"VK_0x";
+    file << std::uppercase << std::hex << std::setw(2) << std::setfill('0') << settings.pauseHotkey.virtualKey;
+    file << std::nouppercase << std::dec << std::setfill(' ') << "\",\n";
+    file << "    \"chordVirtualKey\": \"VK_0x";
+    file << std::uppercase << std::hex << std::setw(2) << std::setfill('0') << settings.pauseHotkey.chordVirtualKey;
+    file << std::nouppercase << std::dec << std::setfill(' ') << "\",\n";
+    file << "    \"requireCtrl\": " << (settings.pauseHotkey.requireCtrl ? "true" : "false") << ",\n";
+    file << "    \"requireRightCtrl\": " << (settings.pauseHotkey.requireRightCtrl ? "true" : "false") << ",\n";
+    file << "    \"requireShift\": " << (settings.pauseHotkey.requireShift ? "true" : "false") << ",\n";
+    file << "    \"requireAlt\": " << (settings.pauseHotkey.requireAlt ? "true" : "false") << ",\n";
+    file << "    \"requireWin\": " << (settings.pauseHotkey.requireWin ? "true" : "false") << "\n";
     file << "  }\n";
     file << "}\n";
 }
