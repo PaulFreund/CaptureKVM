@@ -1,0 +1,378 @@
+// -----------------------------------------------------------------------------
+// pckvmctl — command-line client for a running pckvm instance.
+//
+// Contract (see docs/cli-ipc-design.md §7): stdout carries exactly ONE JSON
+// object for every outcome, success or failure — including local argument and
+// connection errors. Nothing but crashes goes to stderr.
+//
+//   exit 0  success
+//   exit 1  command error (the server returned an "error" object)
+//   exit 2  connection / usage error (still a JSON "error" object on stdout)
+//
+// Output format: default = one compact JSON line; --pretty = indented JSON;
+// --human = plain text for a person.
+// -----------------------------------------------------------------------------
+
+#include <windows.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+#include "IpcProtocol.hpp"
+#include "nlohmann/json.hpp"
+
+using json = nlohmann::json;
+namespace ipc = pckvm::ipc;
+
+namespace {
+
+// ---- Output --------------------------------------------------------------
+
+enum class Format { Compact, Pretty, Human };
+
+// Render one response object to stdout in the requested format, then return the
+// process exit code implied by it.
+int emit(const json& obj, Format fmt, int exitCode) {
+    std::string text;
+    if (fmt == Format::Human) {
+        // A person-friendly flattening; JSON stays available via the default.
+        if (obj.value("ok", false)) {
+            text = "ok\n";
+            if (obj.contains("result")) {
+                for (auto it = obj["result"].begin(); it != obj["result"].end(); ++it) {
+                    text += "  " + it.key() + ": " + it.value().dump() + "\n";
+                }
+            }
+        } else {
+            const auto& err = obj.contains("error") ? obj["error"] : json::object();
+            text = "error: " + err.value("code", std::string("INTERNAL")) + "\n";
+            if (err.contains("message")) text += "  " + err.value("message", std::string()) + "\n";
+            if (err.contains("hint")) text += "  hint: " + err.value("hint", std::string()) + "\n";
+        }
+    } else {
+        text = obj.dump(fmt == Format::Pretty ? 2 : -1);
+        text += "\n";
+    }
+    std::fputs(text.c_str(), stdout);
+    return exitCode;
+}
+
+json makeError(const char* code, const std::string& message, const std::string& hint = {}) {
+    json e = {{"ok", false}, {"error", {{"code", code}, {"message", message}}}};
+    if (!hint.empty()) e["error"]["hint"] = hint;
+    return e;
+}
+
+// ---- Parsed command line -------------------------------------------------
+
+struct Args {
+    std::string command;
+    std::string instance;                 // --instance, empty = auto
+    Format format = Format::Compact;
+    unsigned timeoutMs = 10000;           // response deadline; connect uses a shorter one
+    std::vector<std::string> positional;  // leftover non-flag tokens (e.g. "help get-image")
+    json params = json::object();         // forwarded flags become request params
+    bool usageError = false;
+    std::string usageMessage;
+};
+
+// Turn "--foo bar" / "--foo" / "--foo=bar" into params["foo"] = "bar" | true.
+Args parseArgs(int argc, char** argv) {
+    Args a;
+    if (argc < 2) {
+        a.usageError = true;
+        a.usageMessage = "no command given";
+        return a;
+    }
+    a.command = argv[1];
+
+    for (int i = 2; i < argc; ++i) {
+        std::string tok = argv[i];
+        if (tok.rfind("--", 0) != 0) {
+            a.positional.push_back(tok);
+            continue;
+        }
+        std::string key = tok.substr(2);
+        std::string value;
+        bool hasValue = false;
+        if (auto eq = key.find('='); eq != std::string::npos) {
+            value = key.substr(eq + 1);
+            key = key.substr(0, eq);
+            hasValue = true;
+        } else if (i + 1 < argc && std::string(argv[i + 1]).rfind("--", 0) != 0) {
+            value = argv[++i];
+            hasValue = true;
+        }
+
+        // Client-local flags that never travel to the server.
+        if (key == "pretty") {
+            a.format = Format::Pretty;
+        } else if (key == "human") {
+            a.format = Format::Human;
+        } else if (key == "instance") {
+            a.instance = value;
+        } else if (key == "timeout-ms") {
+            a.timeoutMs = value.empty() ? a.timeoutMs : static_cast<unsigned>(std::strtoul(value.c_str(), nullptr, 10));
+        } else {
+            // Everything else is a request parameter for the server.
+            a.params[key] = hasValue ? json(value) : json(true);
+        }
+    }
+    return a;
+}
+
+// ---- Session / instance discovery ---------------------------------------
+
+unsigned long currentSessionId() {
+    DWORD sid = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &sid);
+    return sid;
+}
+
+// Enumerate "\\.\pipe\" and return the instance names belonging to our session.
+std::vector<std::string> discoverInstances() {
+    std::vector<std::string> found;
+    const unsigned long ourSid = currentSessionId();
+    WIN32_FIND_DATAA fd{};
+    HANDLE h = FindFirstFileA("\\\\.\\pipe\\*", &fd);
+    if (h == INVALID_HANDLE_VALUE) return found;
+    do {
+        std::string instance;
+        if (ipc::ParsePipeLeafName(fd.cFileName, ourSid, instance)) {
+            found.push_back(instance);
+        }
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    return found;
+}
+
+// ---- Pipe client (overlapped, deadline-bounded so it can never hang) ------
+
+struct PipeResult {
+    bool ok = false;
+    json error;  // populated when ok == false
+};
+
+// Run one overlapped op to completion or timeout; on timeout, cancel cleanly.
+// Returns the Win32 success flag; `bytes` gets the transferred count and
+// `lastErr` the error (so callers can special-case ERROR_MORE_DATA).
+bool awaitOverlapped(HANDLE pipe, OVERLAPPED& ov, DWORD timeoutMs, DWORD& bytes, DWORD& lastErr) {
+    if (WaitForSingleObject(ov.hEvent, timeoutMs) == WAIT_TIMEOUT) {
+        CancelIoEx(pipe, &ov);
+        GetOverlappedResult(pipe, &ov, &bytes, TRUE);  // drain the cancellation
+        lastErr = WAIT_TIMEOUT;
+        return false;
+    }
+    BOOL r = GetOverlappedResult(pipe, &ov, &bytes, FALSE);
+    lastErr = r ? ERROR_SUCCESS : GetLastError();
+    return r != FALSE;
+}
+
+// Send `request` to `instance`, read one message back, parse it as JSON.
+// All failures come back as a populated `error` object (never an exception).
+PipeResult transact(const std::string& instance, const json& request,
+                    unsigned timeoutMs, json& responseOut) {
+    PipeResult res;
+    const std::string path = ipc::PipePath(currentSessionId(), instance);
+
+    // Connect, waiting briefly for a busy server to free an instance.
+    HANDLE pipe = INVALID_HANDLE_VALUE;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        pipe = CreateFileA(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                           OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+        if (pipe != INVALID_HANDLE_VALUE) break;
+        if (GetLastError() != ERROR_PIPE_BUSY) break;
+        if (!WaitNamedPipeA(path.c_str(), 3000)) break;
+    }
+    if (pipe == INVALID_HANDLE_VALUE) {
+        const DWORD e = GetLastError();
+        res.error = makeError(ipc::kErrNotConnected,
+                              "cannot reach instance '" + instance + "' (win32 error " + std::to_string(e) + ")",
+                              "is pckvm running? try: pckvmctl list");
+        return res;
+    }
+
+    DWORD mode = PIPE_READMODE_MESSAGE;
+    SetNamedPipeHandleState(pipe, &mode, nullptr, nullptr);
+
+    HANDLE evt = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+    auto cleanup = [&]() {
+        if (evt) CloseHandle(evt);
+        CloseHandle(pipe);
+    };
+
+    // ---- write the request ----
+    const std::string payload = request.dump();
+    if (payload.size() > ipc::kMaxMessageBytes) {
+        res.error = makeError(ipc::kErrBadRequest, "request exceeds max message size");
+        cleanup();
+        return res;
+    }
+    {
+        OVERLAPPED ov{};
+        ov.hEvent = evt;
+        ResetEvent(evt);
+        DWORD bytes = 0, err = 0;
+        BOOL started = WriteFile(pipe, payload.data(), static_cast<DWORD>(payload.size()), nullptr, &ov);
+        if (!started && GetLastError() != ERROR_IO_PENDING) {
+            res.error = makeError(ipc::kErrInternal, "write failed (win32 " + std::to_string(GetLastError()) + ")");
+            cleanup();
+            return res;
+        }
+        if (!awaitOverlapped(pipe, ov, timeoutMs, bytes, err)) {
+            res.error = makeError(err == WAIT_TIMEOUT ? ipc::kErrOutcomeUnknown : ipc::kErrInternal,
+                                  "write did not complete in time");
+            cleanup();
+            return res;
+        }
+    }
+
+    // ---- read one message back (message mode; grow on ERROR_MORE_DATA) ----
+    std::string reply;
+    reply.reserve(4096);
+    for (;;) {
+        std::vector<char> chunk(8192);
+        OVERLAPPED ov{};
+        ov.hEvent = evt;
+        ResetEvent(evt);
+        DWORD bytes = 0, err = 0;
+        BOOL started = ReadFile(pipe, chunk.data(), static_cast<DWORD>(chunk.size()), nullptr, &ov);
+        if (!started && GetLastError() != ERROR_IO_PENDING && GetLastError() != ERROR_MORE_DATA) {
+            res.error = makeError(ipc::kErrOutcomeUnknown, "read failed (win32 " + std::to_string(GetLastError()) + ")");
+            cleanup();
+            return res;
+        }
+        bool completed = awaitOverlapped(pipe, ov, timeoutMs, bytes, err);
+        reply.append(chunk.data(), bytes);
+        if (reply.size() > ipc::kMaxMessageBytes) {
+            res.error = makeError(ipc::kErrInternal, "response exceeds max message size");
+            cleanup();
+            return res;
+        }
+        if (completed) break;              // full message received
+        if (err == ERROR_MORE_DATA) continue;  // partial; keep reading the rest
+        res.error = makeError(err == WAIT_TIMEOUT ? ipc::kErrOutcomeUnknown : ipc::kErrInternal,
+                              "response did not complete in time");
+        cleanup();
+        return res;
+    }
+    cleanup();
+
+    try {
+        responseOut = json::parse(reply);
+    } catch (const std::exception& ex) {
+        res.error = makeError(ipc::kErrInternal, std::string("malformed response: ") + ex.what());
+        return res;
+    }
+    res.ok = true;
+    return res;
+}
+
+// ---- Local commands ------------------------------------------------------
+
+int cmdList(const Args& a) {
+    const auto instances = discoverInstances();
+    json result = {{"instances", json::array()}};
+    for (const auto& name : instances) {
+        // A cheap reachability probe: try to open, don't transact.
+        const std::string path = ipc::PipePath(currentSessionId(), name);
+        HANDLE h = CreateFileA(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        const bool reachable = (h != INVALID_HANDLE_VALUE) || GetLastError() == ERROR_PIPE_BUSY;
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        result["instances"].push_back({{"name", name}, {"pipe", path}, {"reachable", reachable}});
+    }
+    return emit(json{{"ok", true}, {"result", result}}, a.format, 0);
+}
+
+int cmdHelp(const Args& a) {
+    // A compact, machine-readable manifest is the primary requirement: one call
+    // teaches the whole tool. (Fuller schemas land as commands are implemented.)
+    json manifest = {
+        {"protocolVersion", ipc::kProtocolVersion},
+        {"commands", json::array({
+            json{{"name", ipc::kCmdList},     {"summary", "enumerate running pckvm instances in this session"}},
+            json{{"name", ipc::kCmdGetState}, {"summary", "liveness + config snapshot of an instance"}},
+            json{{"name", ipc::kCmdGetImage}, {"summary", "write a screenshot to a file; returns its path + dims"}},
+            json{{"name", ipc::kCmdPing},     {"summary", "check a server is reachable (no side effects)"}},
+            json{{"name", ipc::kCmdHelp},     {"summary", "this help; 'help --json' for the machine manifest"}},
+        })},
+        {"globalFlags", json::array({
+            "--instance <name>  target a specific instance (required when >1 runs)",
+            "--pretty           indented JSON",
+            "--human            plain-text output",
+            "--timeout-ms <n>   response deadline (default 10000)",
+        })},
+        {"notes", "stdout is always one JSON object. exit 0 ok / 1 command error / 2 connection or usage error."},
+    };
+    if (a.params.contains("json") || a.format != Format::Human) {
+        return emit(json{{"ok", true}, {"result", manifest}}, a.format, 0);
+    }
+    // --human: print a readable overview.
+    std::string text = "pckvmctl — control a running pckvm instance\n\nCommands:\n";
+    for (const auto& c : manifest["commands"]) {
+        text += "  " + c.value("name", std::string()) + "\t" + c.value("summary", std::string()) + "\n";
+    }
+    text += "\nGlobal flags:\n";
+    for (const auto& f : manifest["globalFlags"]) text += "  " + f.get<std::string>() + "\n";
+    std::fputs(text.c_str(), stdout);
+    return 0;
+}
+
+// ---- Forward a server command --------------------------------------------
+
+int cmdForward(const Args& a) {
+    // Resolve which instance to talk to.
+    std::string instance = a.instance;
+    if (instance.empty()) {
+        const auto found = discoverInstances();
+        if (found.empty()) {
+            return emit(makeError(ipc::kErrNotConnected, "no pckvm instance found",
+                                  "start pckvm, or check: pckvmctl list"),
+                        a.format, 2);
+        }
+        if (found.size() > 1) {
+            return emit(makeError(ipc::kErrInstanceRequired,
+                                  "multiple instances running; choose one with --instance",
+                                  "see: pckvmctl list"),
+                        a.format, 2);
+        }
+        instance = found.front();
+    }
+
+    // Build the request envelope.
+    LARGE_INTEGER qpc{};
+    QueryPerformanceCounter(&qpc);
+    const std::string reqId =
+        std::to_string(GetCurrentProcessId()) + "-" + std::to_string(qpc.QuadPart);
+    json request = {
+        {"protocolVersion", ipc::kProtocolVersion},
+        {"requestId", reqId},
+        {"cmd", a.command},
+        {"params", a.params},
+    };
+    for (const auto& p : a.positional) request["args"].push_back(p);
+
+    json response;
+    PipeResult r = transact(instance, request, a.timeoutMs, response);
+    if (!r.ok) {
+        return emit(r.error, a.format, 2);
+    }
+    const bool ok = response.value("ok", false);
+    return emit(response, a.format, ok ? 0 : 1);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    Args a = parseArgs(argc, argv);
+    if (a.usageError) {
+        return emit(makeError(ipc::kErrBadRequest, a.usageMessage,
+                              "try: pckvmctl help"),
+                    a.format, 2);
+    }
+    if (a.command == ipc::kCmdList) return cmdList(a);
+    if (a.command == ipc::kCmdHelp) return cmdHelp(a);
+    return cmdForward(a);
+}
