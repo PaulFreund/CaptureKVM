@@ -363,12 +363,12 @@ HotkeyConfig SettingsManager::defaultMenuHotkey()
 HotkeyConfig SettingsManager::defaultPauseHotkey()
 {
     HotkeyConfig config;
-    config.virtualKey = 'P';
+    config.virtualKey = 'N';
     config.chordVirtualKey = 0;
     config.requireCtrl = true;
     config.requireRightCtrl = false;
-    config.requireShift = true;   // Ctrl+Shift+P (Ctrl+Alt+P collides with SINA)
-    config.requireAlt = false;
+    config.requireShift = false;
+    config.requireAlt = true;     // Ctrl+Alt+N (Ctrl+Alt+P collides with SINA)
     config.requireWin = false;
     return config;
 }

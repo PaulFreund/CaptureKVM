@@ -136,11 +136,11 @@ private:
     std::atomic<bool> relativeCaptureActive_{false};
     std::atomic<bool> sessionActive_{false};        // a session (agent/paused) exists; gates take-back hotkey
     std::atomic<unsigned> injectReportDelayMs_{8};  // pacing between injected reports; see setter
-    // Take-back hotkey config (default Ctrl+Shift+P); set from AppSettings::pauseHotkey.
-    std::atomic<UINT> pauseHotkeyVk_{'P'};
+    // Take-back hotkey config (default Ctrl+Alt+N); set from AppSettings::pauseHotkey.
+    std::atomic<UINT> pauseHotkeyVk_{'N'};
     std::atomic<bool> pauseReqCtrl_{true};
-    std::atomic<bool> pauseReqShift_{true};
-    std::atomic<bool> pauseReqAlt_{false};
+    std::atomic<bool> pauseReqShift_{false};
+    std::atomic<bool> pauseReqAlt_{true};
     std::atomic<bool> pauseReqWin_{false};
     HHOOK keyboardHook_ = nullptr;
     HHOOK mouseHook_ = nullptr;

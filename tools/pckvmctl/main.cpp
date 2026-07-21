@@ -313,7 +313,7 @@ int cmdHelp(const Args& a) {
                  {"summary", "hand control to the operator for a step you must not do (password, 2FA, consent)"},
                  {"usage", "request-human --reason STR [--wait-seconds N]"},
                  {"note", "pauses the session (operator sees the reason on-screen and regains input), then "
-                          "waits up to ~90s for them to hand back with Ctrl+Shift+P. On resumed:true the step is "
+                          "waits up to ~90s for them to hand back with Ctrl+Alt+N. On resumed:true the step is "
                           "done; on waiting:true keep waiting by polling `session status` until state is "
                           "agent-active (re-calling request-human re-pauses if they already handed back). Only "
                           "the operator can lift a request-human pause; an agent `session resume` is refused."}},
@@ -341,7 +341,7 @@ int cmdHelp(const Args& a) {
                      "get-text (exact text) or get-image to verify -> ... -> session release. Injection "
                      "needs remote control enabled in settings and an agent-active session. For steps you "
                      "must not do (passwords, 2FA, consent) call request-human. The operator can seize or "
-                     "hand back control at any time with Ctrl+Shift+P; while paused, injection is refused, so "
+                     "hand back control at any time with Ctrl+Alt+N; while paused, injection is refused, so "
                      "check session status if an inject returns NO_ACTIVE_SESSION."},
         {"notes", "stdout is always one JSON object. exit 0 ok / 1 command error / 2 connection or usage error."},
     };
@@ -459,7 +459,7 @@ int cmdRequestHuman(const Args& a) {
                              {"result", {{"resumed", false}, {"waiting", true}, {"state", "paused-for-human"},
                                          {"hint", "operator has not handed back yet; keep waiting by polling "
                                                   "`session status` until state is agent-active (they hand back with "
-                                                  "Ctrl+Shift+P). Only call request-human again to change the reason - "
+                                                  "Ctrl+Alt+N). Only call request-human again to change the reason - "
                                                   "it re-pauses if they already handed back."}}}},
                         a.format, 0);
         }

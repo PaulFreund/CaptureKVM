@@ -49,7 +49,7 @@ struct AppSettings {
     unsigned int injectReportDelayMs = 8;
     HotkeyConfig menuHotkey;
     // Operator take-back / hand-back hotkey. Per-instance so each target can dodge its own
-    // conflicts (e.g. SINA already uses Ctrl+Alt+P). Default: Ctrl+Shift+P.
+    // conflicts (e.g. SINA already uses Ctrl+Alt+P). Default: Ctrl+Alt+N.
     HotkeyConfig pauseHotkey;
 };
 
