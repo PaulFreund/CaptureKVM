@@ -568,9 +568,22 @@ still on the old firmware keeps 8 ms; a FIFO-flashed bridge runs at 0. Applied t
 **Verified live** (Mac bridge flashed, host at delay 0): a 37-char burst and a 114-char burst
 (~228 reports, well past the 128-deep queue) both typed **exactly**, with zero drops — the
 backpressure self-paced the over-length burst to USB drain rate. The old single-slot firmware
-collapsed both. Still open (RV2's honest-`ok` half): the drop counter is logged on the bridge but
-not yet reported back to the host; a bridge→host status channel is future work, as is
-verified/chunked typing for inputs long enough to outrun the UART buffer.
+collapsed both.
+
+**Both bridges flashed (2026-07-21) — and the pacing turns out to be target-dependent, not just
+firmware-dependent.** The COM7 bridge drives a **SINA-virtualized VDI**, which samples the USB HID
+endpoint far more slowly than a native host. At delay 0 the host outran that drain and dropped
+characters part-way through a burst (the start typed, then it degraded); at delay 8 the identical
+burst typed exactly. So `injectReportDelayMs` is genuinely **per-instance**: a FIFO bridge in
+front of a fast native target (the Mac) runs at 0, but one in front of SINA still needs ~8 ms. The
+FIFO helps everywhere, but it cannot remove the target's own endpoint-drain limit — it only stops
+the bridge from *adding* loss on top of it. (Reaching the COM7 bridge at all first required the
+"pin each instance to its own bridge port" fix — see that commit — since the streamer had been
+auto-detecting the first bridge and never trying COM7.)
+
+Still open (RV2's honest-`ok` half): the drop counter is logged on the bridge but not yet reported
+back to the host; a bridge→host status channel is future work, as is verified/chunked typing for
+inputs long enough to outrun the UART buffer.
 
 ## 8e. Human-in-the-loop: sessions, pause/resume, handoff (2026-07-08)
 
