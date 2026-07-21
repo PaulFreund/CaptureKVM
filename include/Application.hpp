@@ -33,6 +33,12 @@ public:
     // IpcHost — thread-safe seams for the IPC server (docs RV6).
     IpcStateSnapshot ipcSnapshotState() override;
     bool ipcCopyLatestFrame(IpcFrame& out) override;
+    bool ipcRemoteControlEnabled() override;
+    IpcSessionResult ipcSessionAcquire(int ttlSeconds, const std::string& purpose) override;
+    IpcSessionResult ipcSessionRelease() override;
+    IpcSessionResult ipcSessionPause(const std::string& reason) override;
+    IpcSessionResult ipcSessionResume() override;
+    IpcSessionInfo ipcSessionStatus() override;
 
 private:
     friend class OverlayUI;
@@ -138,4 +144,18 @@ private:
     std::unique_ptr<IpcServer> ipcServer_;
     std::mutex ipcSnapshotMutex_;
     IpcStateSnapshot ipcSnapshot_;
+
+    // Automation session state (guarded by sessionMutex_). Mutated from IPC threads and
+    // from the render loop (TTL/pause-timeout expiry).
+    void applySessionForwarding();  // reflect state onto the input manager + refresh snapshot
+    void checkSessionExpiry();      // called each frame: enforce TTL and max-pause timeout
+    IpcSessionInfo sessionInfoLocked() const;  // build info while holding sessionMutex_
+    std::mutex sessionMutex_;
+    IpcSessionState sessionState_ = IpcSessionState::Idle;
+    std::string sessionPurpose_;
+    std::string sessionPausedReason_;
+    int sessionTtlSeconds_ = 0;
+    std::chrono::steady_clock::time_point sessionAcquiredTime_{};
+    std::chrono::steady_clock::time_point sessionPausedTime_{};
+    static constexpr int kMaxPauseSeconds = 900;  // a forgotten paused session self-releases
 };

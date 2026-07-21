@@ -175,6 +175,179 @@ bool Application::ipcCopyLatestFrame(IpcFrame& out)
     return true;
 }
 
+// -----------------------------------------------------------------------------
+// Automation session (leased ownership + human-in-the-loop, docs §8e).
+//   Idle ── acquire ─▶ AgentActive ── pause ─▶ PausedForHuman
+//     ▲                    │  ▲                     │
+//     └──── release ───────┘  └──────  resume  ─────┘
+// Physical input is forwarded to the target only in Idle/PausedForHuman; while the agent
+// holds it (AgentActive), physical input is suspended and only injected input flows.
+// -----------------------------------------------------------------------------
+
+bool Application::ipcRemoteControlEnabled()
+{
+    std::lock_guard<std::mutex> lock(sessionMutex_);
+    return settings_.remoteControlEnabled;
+}
+
+IpcSessionInfo Application::sessionInfoLocked() const
+{
+    IpcSessionInfo info;
+    info.state = sessionState_;
+    info.purpose = sessionPurpose_;
+    info.pausedReason = sessionPausedReason_;
+    info.remoteControlEnabled = settings_.remoteControlEnabled;
+    if (sessionState_ != IpcSessionState::Idle && sessionTtlSeconds_ > 0)
+    {
+        // While paused, the TTL is held — measure to the pause instant, not "now".
+        const auto ref = (sessionState_ == IpcSessionState::PausedForHuman)
+                             ? sessionPausedTime_
+                             : std::chrono::steady_clock::now();
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(ref - sessionAcquiredTime_).count();
+        const long long ttlMs = static_cast<long long>(sessionTtlSeconds_) * 1000;
+        info.ttlRemainingMs = ttlMs > elapsed ? (ttlMs - elapsed) : 0;
+    }
+    return info;
+}
+
+void Application::applySessionForwarding()
+{
+    // Called with sessionMutex_ held. Suspend physical forwarding only while AgentActive.
+    inputCaptureManager_.setForwardingSuspended(sessionState_ == IpcSessionState::AgentActive);
+}
+
+IpcSessionResult Application::ipcSessionAcquire(int ttlSeconds, const std::string& purpose)
+{
+    std::lock_guard<std::mutex> lock(sessionMutex_);
+    IpcSessionResult r;
+    if (!settings_.remoteControlEnabled)
+    {
+        r.errorCode = "REMOTE_CONTROL_DISABLED";
+        r.errorMessage = "remote control is disabled; enable it in settings first";
+        r.info = sessionInfoLocked();
+        return r;
+    }
+    if (sessionState_ != IpcSessionState::Idle)
+    {
+        r.errorCode = "SESSION_BUSY";
+        r.errorMessage = "an automation session is already active";
+        r.info = sessionInfoLocked();
+        return r;
+    }
+    sessionState_ = IpcSessionState::AgentActive;
+    sessionPurpose_ = purpose;
+    sessionPausedReason_.clear();
+    sessionTtlSeconds_ = ttlSeconds > 0 ? ttlSeconds : 300;
+    sessionAcquiredTime_ = std::chrono::steady_clock::now();
+    applySessionForwarding();
+    logApp("[Session] acquired (" + (purpose.empty() ? std::string("no purpose") : purpose) + ")");
+    r.ok = true;
+    r.info = sessionInfoLocked();
+    return r;
+}
+
+IpcSessionResult Application::ipcSessionRelease()
+{
+    std::lock_guard<std::mutex> lock(sessionMutex_);
+    sessionState_ = IpcSessionState::Idle;
+    sessionPurpose_.clear();
+    sessionPausedReason_.clear();
+    applySessionForwarding();
+    // TODO(step 3b): force-release all injected keys/buttons here.
+    logApp("[Session] released");
+    IpcSessionResult r;
+    r.ok = true;
+    r.info = sessionInfoLocked();
+    return r;
+}
+
+IpcSessionResult Application::ipcSessionPause(const std::string& reason)
+{
+    std::lock_guard<std::mutex> lock(sessionMutex_);
+    IpcSessionResult r;
+    if (sessionState_ == IpcSessionState::Idle)
+    {
+        r.errorCode = "NO_SESSION";
+        r.errorMessage = "no automation session to pause";
+        r.info = sessionInfoLocked();
+        return r;
+    }
+    if (sessionState_ == IpcSessionState::AgentActive)
+    {
+        sessionState_ = IpcSessionState::PausedForHuman;
+        sessionPausedReason_ = reason;
+        sessionPausedTime_ = std::chrono::steady_clock::now();
+        applySessionForwarding();
+        // TODO(step 3b): force-release all injected keys/buttons on pause.
+        logApp("[Session] paused for human (" + reason + ")");
+    }
+    r.ok = true;
+    r.info = sessionInfoLocked();
+    return r;
+}
+
+IpcSessionResult Application::ipcSessionResume()
+{
+    std::lock_guard<std::mutex> lock(sessionMutex_);
+    IpcSessionResult r;
+    if (sessionState_ != IpcSessionState::PausedForHuman)
+    {
+        r.errorCode = "NOT_PAUSED";
+        r.errorMessage = "session is not paused";
+        r.info = sessionInfoLocked();
+        return r;
+    }
+    // Don't count the paused interval against the TTL (the lease is held while paused).
+    sessionAcquiredTime_ += (std::chrono::steady_clock::now() - sessionPausedTime_);
+    sessionState_ = IpcSessionState::AgentActive;
+    sessionPausedReason_.clear();
+    applySessionForwarding();
+    logApp("[Session] resumed");
+    r.ok = true;
+    r.info = sessionInfoLocked();
+    return r;
+}
+
+IpcSessionInfo Application::ipcSessionStatus()
+{
+    std::lock_guard<std::mutex> lock(sessionMutex_);
+    return sessionInfoLocked();
+}
+
+void Application::checkSessionExpiry()
+{
+    std::lock_guard<std::mutex> lock(sessionMutex_);
+    if (sessionState_ == IpcSessionState::Idle)
+    {
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    bool expire = false;
+    if (sessionState_ == IpcSessionState::AgentActive && sessionTtlSeconds_ > 0)
+    {
+        if (std::chrono::duration_cast<std::chrono::seconds>(now - sessionAcquiredTime_).count() >= sessionTtlSeconds_)
+        {
+            expire = true;
+        }
+    }
+    else if (sessionState_ == IpcSessionState::PausedForHuman)
+    {
+        if (std::chrono::duration_cast<std::chrono::seconds>(now - sessionPausedTime_).count() >= kMaxPauseSeconds)
+        {
+            expire = true;
+        }
+    }
+    if (expire)
+    {
+        logApp("[Session] expired; releasing");
+        sessionState_ = IpcSessionState::Idle;
+        sessionPurpose_.clear();
+        sessionPausedReason_.clear();
+        applySessionForwarding();
+        // TODO(step 3b): force-release injected inputs on expiry.
+    }
+}
+
 int Application::run()
 {
     {
@@ -1208,6 +1381,7 @@ void Application::renderFrame(bool forcePresent)
     // (Escape, close button, clicking outside) without needing explicit callbacks.
     inputCaptureManager_.setMenuOpen(overlay_.isMenuVisible());
     processKeepAlive();
+    checkSessionExpiry();  // enforce lease TTL / max-pause timeout
     publishIpcSnapshot();  // keep the IPC get-state view fresh
 
     const bool uploaded = uploadLatestFrame();

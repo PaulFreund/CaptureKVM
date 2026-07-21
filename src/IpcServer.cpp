@@ -543,6 +543,48 @@ std::string IpcServer::dispatch(const std::string& rawRequest) {
         return reply(json{{"ok", true}, {"result", result}});
     }
 
+    if (cmd == ipc::kCmdSession) {
+        auto infoJson = [](const IpcSessionInfo& info) -> json {
+            return {
+                {"state", IpcSessionStateName(info.state)},
+                {"purpose", info.purpose},
+                {"pausedReason", info.pausedReason},
+                {"ttlRemainingMs", info.ttlRemainingMs},
+                {"remoteControlEnabled", info.remoteControlEnabled},
+            };
+        };
+        std::string sub;
+        if (req.contains("args") && req["args"].is_array() && !req["args"].empty() &&
+            req["args"][0].is_string()) {
+            sub = req["args"][0].get<std::string>();
+        }
+        if (sub == "status") {
+            return reply(json{{"ok", true}, {"result", infoJson(host_.ipcSessionStatus())}});
+        }
+        IpcSessionResult sr;
+        if (sub == "acquire") {
+            sr = host_.ipcSessionAcquire(static_cast<int>(paramLong(params, "ttl", 300)),
+                                         paramStr(params, "purpose"));
+        } else if (sub == "release") {
+            sr = host_.ipcSessionRelease();
+        } else if (sub == "pause") {
+            sr = host_.ipcSessionPause(paramStr(params, "reason"));
+        } else if (sub == "resume") {
+            sr = host_.ipcSessionResume();
+        } else {
+            return fail(ipc::kErrBadRequest,
+                        "session subcommand must be acquire|release|pause|resume|status");
+        }
+        if (!sr.ok) {
+            json body = {{"ok", false},
+                         {"error", {{"code", sr.errorCode.empty() ? ipc::kErrInternal : sr.errorCode},
+                                    {"message", sr.errorMessage}}},
+                         {"result", infoJson(sr.info)}};
+            return reply(body);
+        }
+        return reply(json{{"ok", true}, {"result", infoJson(sr.info)}});
+    }
+
     if (cmd == ipc::kCmdGetImage) {
         IpcFrame frame;
         if (!host_.ipcCopyLatestFrame(frame)) {

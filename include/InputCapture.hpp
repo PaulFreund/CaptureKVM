@@ -34,6 +34,11 @@ public:
     void applyCursorClip(bool enable);
     void clearModifierState();
 
+    // While suspended (the agent holds an automation session), physical input is not
+    // forwarded to the target — only injected input flows. Thread-safe.
+    void setForwardingSuspended(bool suspended) { forwardingSuspended_.store(suspended, std::memory_order_release); }
+    [[nodiscard]] bool forwardingSuspended() const noexcept { return forwardingSuspended_.load(std::memory_order_acquire); }
+
 private:
     static LRESULT CALLBACK keyboardProc(int code, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK mouseProc(int code, WPARAM wParam, LPARAM lParam);
@@ -95,6 +100,7 @@ private:
     bool rightWin_ = false;
     bool menuChordLatched_ = false;
     std::atomic<bool> relativeCaptureSuspended_{false};
+    std::atomic<bool> forwardingSuspended_{false};
     POINT relativeAnchorPoint_{};
     bool cursorHidden_ = false;
     bool cursorClipped_ = false;

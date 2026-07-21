@@ -50,6 +50,33 @@ struct IpcStateSnapshot {
     bool     bridgeAbsoluteMouse = false;   // manually-configured capability
 };
 
+// ---- Automation session (leased ownership + human-in-the-loop) --------------
+enum class IpcSessionState { Idle, AgentActive, PausedForHuman };
+
+inline const char* IpcSessionStateName(IpcSessionState s) {
+    switch (s) {
+        case IpcSessionState::AgentActive: return "agent-active";
+        case IpcSessionState::PausedForHuman: return "paused-for-human";
+        default: return "idle";
+    }
+}
+
+struct IpcSessionInfo {
+    IpcSessionState state = IpcSessionState::Idle;
+    std::string purpose;         // label recorded at acquire
+    std::string pausedReason;    // why we paused (if PausedForHuman)
+    long long ttlRemainingMs = 0;
+    bool remoteControlEnabled = false;
+};
+
+// Result of a session mutation: ok, or an error code/message the server relays verbatim.
+struct IpcSessionResult {
+    bool ok = false;
+    std::string errorCode;
+    std::string errorMessage;
+    IpcSessionInfo info;
+};
+
 // A locked copy of one video frame: top-down BGRA, ready for WIC to encode.
 struct IpcFrame {
     std::uint32_t width = 0;
@@ -70,4 +97,14 @@ public:
     // Copies the latest complete frame under the frame lock. Returns false if
     // no frame has been captured yet.
     virtual bool ipcCopyLatestFrame(IpcFrame& out) = 0;
+
+    // ---- Automation session -------------------------------------------------
+    // Whether injection is permitted at all (the settings gate). All of these are
+    // safe to call from the IPC worker threads.
+    virtual bool ipcRemoteControlEnabled() = 0;
+    virtual IpcSessionResult ipcSessionAcquire(int ttlSeconds, const std::string& purpose) = 0;
+    virtual IpcSessionResult ipcSessionRelease() = 0;
+    virtual IpcSessionResult ipcSessionPause(const std::string& reason) = 0;
+    virtual IpcSessionResult ipcSessionResume() = 0;
+    virtual IpcSessionInfo ipcSessionStatus() = 0;
 };

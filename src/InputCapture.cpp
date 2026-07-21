@@ -458,6 +458,13 @@ void InputCaptureManager::handleKeyboardEvent(WPARAM wParam, const KBDLLHOOKSTRU
         return;
     }
 
+    // While an automation session holds the target, physical keystrokes are not forwarded.
+    // (The host-side pause hotkey is handled separately, before this point, once added.)
+    if (forwardingSuspended_.load(std::memory_order_acquire))
+    {
+        return;
+    }
+
     const UINT vk = static_cast<UINT>(data.vkCode);
     const bool extended = (data.flags & LLKHF_EXTENDED) != 0;
     const bool injected = (data.flags & LLKHF_INJECTED) != 0;
@@ -619,6 +626,17 @@ void InputCaptureManager::updateModifierState(UINT vk, UINT scanCode, bool exten
 
 void InputCaptureManager::handleMouseEvent(WPARAM wParam, const MSLLHOOKSTRUCT& data)
 {
+    // While an automation session holds the target, physical mouse input is not forwarded
+    // (only injected input flows). Release any relative capture so the host cursor is free.
+    if (forwardingSuspended_.load(std::memory_order_acquire))
+    {
+        if (relativeCaptureActive_.load(std::memory_order_acquire))
+        {
+            stopRelativeCapture(false);
+        }
+        return;
+    }
+
     const bool absoluteMode = absoluteMode_.load(std::memory_order_acquire);
     const bool injected = (data.flags & LLMHF_INJECTED) != 0;
 
