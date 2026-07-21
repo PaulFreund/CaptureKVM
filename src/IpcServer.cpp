@@ -126,8 +126,10 @@ WaitOutcome waitOp(HANDLE pipe, OVERLAPPED* ov, HANDLE stopEvent, DWORD timeoutM
         GetOverlappedResult(pipe, ov, &bytes, TRUE);
         return WaitOutcome::Timeout;
     }
-    if (w != WAIT_OBJECT_0) {
+    if (w != WAIT_OBJECT_0) {  // WAIT_FAILED (e.g. a bad event handle)
         lastErr = GetLastError();
+        CancelIoEx(pipe, ov);
+        GetOverlappedResult(pipe, ov, &bytes, TRUE);
         return WaitOutcome::Failed;
     }
     BOOL ok = GetOverlappedResult(pipe, ov, &bytes, FALSE);
@@ -146,7 +148,9 @@ struct EncodeParams {
 };
 
 struct EncodeResult {
-    UINT outWidth = 0, outHeight = 0;
+    UINT outWidth = 0, outHeight = 0;   // dimensions of the written image
+    UINT srcWidth = 0, srcHeight = 0;   // the region that was captured (full frame if no crop)
+    UINT offsetX = 0, offsetY = 0;      // top-left of that region in native target pixels
 };
 
 HRESULT encodeFrame(const IpcFrame& f, const EncodeParams& p, const std::wstring& path,
@@ -157,8 +161,12 @@ HRESULT encodeFrame(const IpcFrame& f, const EncodeParams& p, const std::wstring
     if (FAILED(hr)) return hr;
 
     ComPtr<IWICBitmap> bitmap;
+    // The capture buffer is 32-bit but the 4th byte is undefined padding (RGB32/BGRX),
+    // NOT a real alpha channel. Declaring the source as 32bppBGR (the opaque X-variant)
+    // makes WIC ignore that byte and treat the image as fully opaque, so a driver that
+    // zero-fills the padding does not produce a transparent (blank) screenshot.
     hr = factory->CreateBitmapFromMemory(
-        f.width, f.height, GUID_WICPixelFormat32bppBGRA, f.stride,
+        f.width, f.height, GUID_WICPixelFormat32bppBGR, f.stride,
         static_cast<UINT>(f.bgra.size()), const_cast<BYTE*>(f.bgra.data()), &bitmap);
     if (FAILED(hr)) return hr;
 
@@ -182,7 +190,14 @@ HRESULT encodeFrame(const IpcFrame& f, const EncodeParams& p, const std::wstring
         clipper.As(&source);
         curW = p.rw;
         curH = p.rh;
+        outMeta.offsetX = p.rx;
+        outMeta.offsetY = p.ry;
     }
+
+    // Record the pre-scale source size (cropped region, or full frame) and the offset,
+    // so the caller can map image pixels back to native target coordinates.
+    outMeta.srcWidth = curW;
+    outMeta.srcHeight = curH;
 
     // Optional downscale to fit maxEdge on the long side.
     if (!p.full && p.maxEdge > 0) {
@@ -235,7 +250,9 @@ HRESULT encodeFrame(const IpcFrame& f, const EncodeParams& p, const std::wstring
     if (FAILED(hr)) return hr;
     hr = frame->SetSize(curW, curH);
     if (FAILED(hr)) return hr;
-    WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+    // Opaque 24-bit output — no alpha channel, so the screenshot can never read as
+    // transparent regardless of the source padding byte.
+    WICPixelFormatGUID fmt = GUID_WICPixelFormat24bppBGR;
     frame->SetPixelFormat(&fmt);
 
     hr = frame->WriteSource(source.Get(), nullptr);
@@ -295,16 +312,28 @@ bool IpcServer::start() {
     if (!stopEvent_) return false;
 
     for (std::size_t i = 0; i < kPipeInstances; ++i) {
+        DWORD openMode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
+        // The first instance claims the name exclusively. Without this, a process that
+        // pre-created a pipe of the same name would own its security descriptor, and our
+        // CreateNamedPipe would silently *attach* under that foreign DACL — bypassing the
+        // user+SYSTEM restriction entirely. With the flag, creating an already-owned name
+        // fails, so we detect the collision and refuse to start instead.
+        if (i == 0) openMode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
         HANDLE pipe = CreateNamedPipeA(
             pipePath_.c_str(),
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+            openMode,
             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             static_cast<DWORD>(kPipeInstances),
             static_cast<DWORD>(ipc::kMaxMessageBytes),
             static_cast<DWORD>(ipc::kMaxMessageBytes),
             0, security.attributes());
         if (pipe == INVALID_HANDLE_VALUE) {
-            logIpc("CreateNamedPipe failed (win32 " + std::to_string(GetLastError()) + ")");
+            const DWORD e = GetLastError();
+            if (i == 0 && (e == ERROR_ACCESS_DENIED || e == ERROR_PIPE_BUSY || e == ERROR_ALREADY_EXISTS)) {
+                logIpc("pipe '" + pipePath_ + "' already exists (another instance or a squatter); refusing to start");
+            } else {
+                logIpc("CreateNamedPipe failed (win32 " + std::to_string(e) + ")");
+            }
             stop();
             return false;
         }
@@ -346,6 +375,12 @@ void IpcServer::workerLoop(std::size_t index) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     HANDLE pipe = pipes_[index];
     HANDLE opEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+    if (!opEvent) {
+        // Without an event we cannot do overlapped waits; exit rather than busy-spin.
+        logIpc("worker could not create its event; exiting");
+        CoUninitialize();
+        return;
+    }
 
     while (running_.load()) {
         // ---- wait for a client ----
@@ -398,7 +433,20 @@ void IpcServer::workerLoop(std::size_t index) {
                 DWORD bytes = 0, e2 = 0;
                 waitOp(pipe, &wov, stopEvent_, kIoTimeoutMs, bytes, e2);
             }
-            FlushFileBuffers(pipe);
+            // Wait for the client to read the reply and close its end before disconnecting,
+            // WITHOUT an unbounded FlushFileBuffers (which blocks uncancellably until the
+            // client reads and can wedge shutdown). This drain read is stop-gated and
+            // time-bounded: it completes with ERROR_BROKEN_PIPE once the client has read the
+            // reply and closed, so delivery is preserved but a stalled client cannot hang us.
+            char drain[64];
+            OVERLAPPED dov{};
+            dov.hEvent = opEvent;
+            ResetEvent(opEvent);
+            BOOL dr = ReadFile(pipe, drain, sizeof(drain), nullptr, &dov);
+            if (!dr && GetLastError() == ERROR_IO_PENDING) {
+                DWORD bytes = 0, e2 = 0;
+                waitOp(pipe, &dov, stopEvent_, kIoTimeoutMs, bytes, e2);
+            }
         }
         DisconnectNamedPipe(pipe);
     }
@@ -408,17 +456,39 @@ void IpcServer::workerLoop(std::size_t index) {
 }
 
 std::string IpcServer::dispatch(const std::string& rawRequest) {
+    // Type-safe field readers: return the default when a field is absent OR the wrong JSON
+    // type, so a malformed message can never make nlohmann throw out of this worker thread
+    // (an escaping exception would std::terminate the whole GUI app).
+    auto fieldStr = [](const json& j, const char* k) -> std::string {
+        auto it = j.find(k);
+        return (it != j.end() && it->is_string()) ? it->get<std::string>() : std::string();
+    };
+    auto fieldInt = [](const json& j, const char* k, int def) -> int {
+        auto it = j.find(k);
+        return (it != j.end() && it->is_number_integer()) ? it->get<int>() : def;
+    };
+    auto fieldObj = [](const json& j, const char* k) -> json {
+        auto it = j.find(k);
+        return (it != j.end() && it->is_object()) ? *it : json::object();
+    };
+    auto standaloneError = [](const char* code, const std::string& message) -> std::string {
+        return json{{"ok", false},
+                    {"protocolVersion", ipc::kProtocolVersion},
+                    {"error", {{"code", code}, {"message", message}}}}
+            .dump();
+    };
+
     json req;
     try {
         req = json::parse(rawRequest);
     } catch (const std::exception& ex) {
-        return json{{"ok", false},
-                    {"error", {{"code", ipc::kErrBadRequest},
-                               {"message", std::string("malformed JSON: ") + ex.what()}}}}
-            .dump();
+        return standaloneError(ipc::kErrBadRequest, std::string("malformed JSON: ") + ex.what());
+    }
+    if (!req.is_object()) {
+        return standaloneError(ipc::kErrBadRequest, "request must be a JSON object");
     }
 
-    const std::string requestId = req.value("requestId", std::string());
+    const std::string requestId = fieldStr(req, "requestId");
     auto reply = [&](json body) -> std::string {
         body["protocolVersion"] = ipc::kProtocolVersion;
         if (!requestId.empty()) body["requestId"] = requestId;
@@ -428,14 +498,15 @@ std::string IpcServer::dispatch(const std::string& rawRequest) {
         return reply(json{{"ok", false}, {"error", {{"code", code}, {"message", message}}}});
     };
 
-    if (req.value("protocolVersion", 0) != ipc::kProtocolVersion) {
+    const int clientProto = fieldInt(req, "protocolVersion", 0);
+    if (clientProto != ipc::kProtocolVersion) {
         return fail(ipc::kErrProtocolMismatch,
-                    "client protocol " + std::to_string(req.value("protocolVersion", 0)) +
+                    "client protocol " + std::to_string(clientProto) +
                         " != server " + std::to_string(ipc::kProtocolVersion));
     }
 
-    const std::string cmd = req.value("cmd", std::string());
-    const json params = req.value("params", json::object());
+    const std::string cmd = fieldStr(req, "cmd");
+    const json params = fieldObj(req, "params");
 
     // One command at a time (RV5).
     std::lock_guard<std::mutex> exec(execMutex_);
@@ -486,13 +557,23 @@ std::string IpcServer::dispatch(const std::string& rawRequest) {
         std::string region = paramStr(params, "region");
         if (!region.empty()) {
             int x = 0, y = 0, w = 0, h = 0;
-            if (sscanf_s(region.c_str(), "%d,%d,%d,%d", &x, &y, &w, &h) == 4 && w > 0 && h > 0) {
-                p.hasRegion = true;
-                p.rx = static_cast<UINT>(x < 0 ? 0 : x);
-                p.ry = static_cast<UINT>(y < 0 ? 0 : y);
-                p.rw = static_cast<UINT>(w);
-                p.rh = static_cast<UINT>(h);
+            if (sscanf_s(region.c_str(), "%d,%d,%d,%d", &x, &y, &w, &h) != 4) {
+                return fail(ipc::kErrBadRequest, "region must be 'x,y,w,h'");
             }
+            // Reject rather than silently clamp/drop, so the caller never believes it got a
+            // crop it did not (the response would otherwise look like success).
+            if (x < 0 || y < 0 || w <= 0 || h <= 0 ||
+                static_cast<UINT>(x) + static_cast<UINT>(w) > frame.width ||
+                static_cast<UINT>(y) + static_cast<UINT>(h) > frame.height) {
+                return fail(ipc::kErrBadRequest,
+                            "region " + region + " is out of bounds for the " +
+                                std::to_string(frame.width) + "x" + std::to_string(frame.height) + " frame");
+            }
+            p.hasRegion = true;
+            p.rx = static_cast<UINT>(x);
+            p.ry = static_cast<UINT>(y);
+            p.rw = static_cast<UINT>(w);
+            p.rh = static_cast<UINT>(h);
         }
 
         // Resolve output path: --out, else %TEMP%\pckvm\frame-<instance>-latest.<ext>.
@@ -514,14 +595,20 @@ std::string IpcServer::dispatch(const std::string& rawRequest) {
             return fail(ipc::kErrInternal, std::string("image encode failed (hr ") + buf + ")");
         }
 
-        const double scale = frame.width > 0 ? static_cast<double>(meta.outWidth) / frame.width : 1.0;
+        // scale maps image pixels to native pixels *within the captured region*:
+        //   nativeX = regionX + imageX / scale,  nativeY = regionY + imageY / scale
+        const double scale = meta.srcWidth > 0 ? static_cast<double>(meta.outWidth) / meta.srcWidth : 1.0;
         json result = {
             {"path", outPath},
             {"format", p.jpeg ? "jpeg" : "png"},
             {"imageWidth", meta.outWidth},
             {"imageHeight", meta.outHeight},
-            {"targetWidth", frame.width},
+            {"targetWidth", frame.width},    // full native screen size
             {"targetHeight", frame.height},
+            {"regionX", meta.offsetX},        // captured region in native pixels (0,0 = full frame)
+            {"regionY", meta.offsetY},
+            {"regionWidth", meta.srcWidth},
+            {"regionHeight", meta.srcHeight},
             {"scale", scale},
             {"frameId", frame.frameId},
         };

@@ -68,8 +68,10 @@ loop. Use overlapped I/O, a stop event, `CancelIoEx`, and a few concurrent pipe 
   *not* same-user-only (grants broader default access, accepts remote clients). Build an
   **explicit DACL** with the logon SID (+ optionally SYSTEM) and set
   `PIPE_REJECT_REMOTE_CLIENTS`.
-- ~~`FILE_FLAG_FIRST_PIPE_INSTANCE` prevents squatting.~~ It only makes the *second* creator
-  lose the race; it is **not** squat protection. The DACL is what matters.
+- `FILE_FLAG_FIRST_PIPE_INSTANCE` **is** the squat defence (this was corrected during the IPC
+  code review — see RV4 in §8c). Create the first instance with it so an already-owned pipe
+  name fails creation and the server refuses to start rather than attaching under a squatter's
+  security descriptor.
 - Still valid: reject messages > 64 KiB; no secrets in the protocol.
 
 ## 4. Wire protocol — ✅ JSON, one object per pipe message
@@ -437,8 +439,15 @@ were stale-tree artifacts: the firmware is *already* the 2-interface no-Report-I
 
 ### IPC correctness (Win32)
 - **RV4 — Pipe security.** Do NOT rely on the default DACL (it is not same-user-only). Build an
-  explicit DACL with the **logon SID** (+ optionally SYSTEM) and set `PIPE_REJECT_REMOTE_CLIENTS`.
-  `FILE_FLAG_FIRST_PIPE_INSTANCE` only loses the race; it is not squat protection.
+  explicit DACL with the current-user SID (+ SYSTEM) and set `PIPE_REJECT_REMOTE_CLIENTS`.
+  **Correction (from the IPC code review):** `FILE_FLAG_FIRST_PIPE_INSTANCE` *does* matter and
+  IS the squat defence — an earlier note here (and §3) had this backwards. A named pipe's
+  security descriptor is bound by the *first* creator; a later `CreateNamedPipe` on an existing
+  name without the flag silently *attaches* under whatever SD the first creator set. So a
+  squatter who pre-creates the name governs access and our DACL is ignored. Creating the first
+  instance WITH `FILE_FLAG_FIRST_PIPE_INSTANCE` makes an already-owned name fail, so we detect
+  the collision and refuse to start instead of serving under a foreign DACL. Implemented in
+  `IpcServer::start()`.
 - **RV5 — Framing & cancellation.** Message mode still returns `ERROR_MORE_DATA` when the read
   buffer is smaller than the message (loop or reject on cumulative size); the **client** handle
   starts in byte-read mode → `SetNamedPipeHandleState(PIPE_READMODE_MESSAGE)`. Use overlapped
