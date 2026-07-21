@@ -411,8 +411,29 @@ a native shell — KVM is for operating the machine + editing, not a high-throug
 
 ### Open decisions
 - ✅ USB mass storage — **decided NO**.
-- ❓ Build OCR into pckvm (`Windows.Media.Ocr`) vs. leave text extraction to the agent's own
-  vision? (leaning: build in)
+- ✅ Build OCR into pckvm (`Windows.Media.Ocr`) — **decided YES; built 2026-07-21** (below).
+
+### Built (2026-07-21)
+`get-text` shipped: `Windows.Media.Ocr` over the latest frame (or `--region`), returning the
+full text plus a per-line bounding box in **native target pixels** (so boxes double as click
+targets). OCR runs inside the server off a locked frame copy — it never touches the render
+thread. A missing language pack returns a clear error listing the installed recognizers.
+
+Live-tested against a real target, which sharpened the fidelity picture:
+- **Normal-sized UI text reads well** — a dense browser code-review page (menus, URL, titles,
+  pipeline/merge status) came back cleanly. That is the actual code-work case, and it works.
+- **Small anti-aliased text is the weak spot** — 12 px body text mis-read `pckvmctl` as
+  `pg&ymqtl`. The pixels *do* carry the glyphs (a human/vision reads them fine), so this is
+  engine weakness, not capture loss.
+- **Auto-upscaling** — the engine returns *nothing* for a tiny crop (~150×22) and reads small
+  glyphs poorly, so `get-text` enlarges small regions (WIC/Fant) until the short edge clears
+  ~48 px before recognition; a full 1080p frame stays at 1×. This flips small regions from
+  empty → correct and recovers borderline glyphs (a menu clock's `13:58` that the full-frame
+  pass had merged to `1358`). `--scale N` overrides. It does **not** rescue genuinely-degraded
+  small non-dictionary tokens — upscaling a blurred `pckvmctl` still mis-reads.
+- **Guidance**: `get-text` is the cheap, deterministic first pass and gives exact text for most
+  UI. For tiny/ambiguous text, fall back to `get-image` + the agent's own vision; for code-work,
+  keep the target's font size readable. OCR complements the screenshot, it does not replace it.
 
 ## 8c. External review — accepted revisions (2026-07-08)
 
@@ -521,7 +542,7 @@ already provides.
 3. **Input arbiter / leased session** (RV3) + **atomic action batches**: `tap`, `type`,
    `click`, `wheel`, `move`, `drag` — drag/chords must be atomic, not multi-command.
 4. **Closed-loop sync**: fresh-frame fences wired through inject→`get-image`.
-5. **get-text (OCR)** — high-leverage, no hardware (§8b).
+5. **get-text (OCR)** — ✅ built 2026-07-21; high-leverage, no hardware (§8b "Built").
 6. **Absolute mouse** — only after descriptor validation (RV9); expose `verified:false`.
 7. **Later**: persistent holds, runtime config, approximate slam positioning; LED back-channel
    (§8a R4); `pckvm-agent` sidecar. (USB mass storage — decided NO, §8b.)

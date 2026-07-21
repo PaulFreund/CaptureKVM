@@ -299,6 +299,12 @@ int cmdHelp(const Args& a) {
             json{{"name", ipc::kCmdGetImage},
                  {"summary", "write a screenshot to a file; returns path, image/target dims, scale"},
                  {"usage", "get-image [--out PATH] [--format png|jpeg] [--max-edge N] [--full] [--region x,y,w,h]"}},
+            json{{"name", ipc::kCmdGetText},
+                 {"summary", "OCR the screen (or a region) to text with per-line bounding boxes"},
+                 {"usage", "get-text [--region x,y,w,h] [--lang en|de] [--scale N]"},
+                 {"note", "line boxes (x,y,w,h) are in native target pixels, so they double as click "
+                          "targets; small regions are auto-upscaled so OCR engages (override with "
+                          "--scale N); OCR language packs must be installed on the host"}},
             json{{"name", ipc::kCmdPing},     {"summary", "check a server is reachable (no side effects)"}},
             json{{"name", ipc::kCmdSession},
                  {"summary", "hold/release the automation lease that gates injection"},
@@ -323,9 +329,9 @@ int cmdHelp(const Args& a) {
             "--human            plain-text output",
             "--timeout-ms <n>   response deadline (default 10000)",
         })},
-        {"workflow", "Closed loop: session acquire -> get-image -> decide -> inject-* -> "
-                     "get-image to verify -> ... -> session release. Injection needs remote "
-                     "control enabled in settings and an agent-active session."},
+        {"workflow", "Closed loop: session acquire -> get-image/get-text -> decide -> inject-* -> "
+                     "get-text (exact text) or get-image to verify -> ... -> session release. Injection "
+                     "needs remote control enabled in settings and an agent-active session."},
         {"notes", "stdout is always one JSON object. exit 0 ok / 1 command error / 2 connection or usage error."},
     };
     if (a.params.contains("json") || a.format != Format::Human) {

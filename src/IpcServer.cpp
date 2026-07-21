@@ -8,8 +8,20 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 
+// C++/WinRT projection for on-host OCR (get-text). These resolve from the
+// Windows SDK's cppwinrt include dir and need no extra link lib on recent SDKs
+// (activation is loaded from combase at runtime); runtimeobject.lib is linked as
+// insurance in CMakeLists.
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Globalization.h>
+#include <winrt/Windows.Graphics.Imaging.h>
+#include <winrt/Windows.Media.Ocr.h>
+
+#include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 
 #include "nlohmann/json.hpp"
@@ -265,6 +277,195 @@ HRESULT encodeFrame(const IpcFrame& f, const EncodeParams& p, const std::wstring
     outMeta.outWidth = curW;
     outMeta.outHeight = curH;
     return S_OK;
+}
+
+// ---- On-host OCR (get-text, Windows.Media.Ocr via C++/WinRT) ----------------
+// Raw byte access to a locked SoftwareBitmap plane. Well-known interface used to
+// blit our BGRA rows straight into the recognizer's buffer.
+struct __declspec(uuid("5b0d3235-4dba-4d44-865e-8f1d0e4fd04d")) __declspec(novtable)
+IMemoryBufferByteAccessPckvm : ::IUnknown {
+    virtual HRESULT __stdcall GetBuffer(uint8_t** value, uint32_t* capacity) = 0;
+};
+
+struct OcrLineOut {
+    std::string text;
+    int x = 0, y = 0, w = 0, h = 0;  // native target pixels (region offset already applied)
+};
+struct OcrOutput {
+    std::string text;      // whole recognized block, line-broken
+    std::string language;  // recognizer language actually used (BCP-47)
+    int appliedScale = 1;  // upscale factor used before recognition (see chooseOcrScale)
+    std::vector<OcrLineOut> lines;
+};
+
+// Windows.Media.Ocr won't engage on a tiny canvas (a ~150x22 crop yields nothing),
+// and small anti-aliased glyphs read better enlarged. Pick an integer upscale so the
+// short edge clears ~48px, capped so the long edge stays well under the engine's
+// MaxImageDimension. A full 1080p frame already clears the floor => factor 1.
+UINT chooseOcrScale(UINT rw, UINT rh, int requested) {
+    UINT eff = requested >= 1 ? static_cast<UINT>(requested) : 1u;
+    if (requested < 1) {
+        const UINT shortEdge = (std::min)(rw, rh);
+        while (shortEdge * eff < 48u && eff < 8u) ++eff;
+    }
+    const UINT longEdge = (std::max)(rw, rh);
+    while (eff > 1u && static_cast<unsigned long long>(longEdge) * eff > 9000ull) --eff;
+    return eff < 1u ? 1u : eff;
+}
+
+// Build a Bgra8 SoftwareBitmap of the frame sub-rect (ox,oy,rw,rh) magnified by
+// `scale`. scale==1 blits the crop straight in; scale>1 upsamples through WIC (Fant)
+// so the recognizer both engages and sees sharper glyphs.
+winrt::Windows::Graphics::Imaging::SoftwareBitmap
+buildOcrBitmap(const IpcFrame& f, UINT ox, UINT oy, UINT rw, UINT rh, UINT scale) {
+    namespace wf = winrt::Windows::Foundation;
+    namespace wgi = winrt::Windows::Graphics::Imaging;
+    const UINT outW = rw * scale, outH = rh * scale;
+
+    // Source rows: a direct crop (scale 1) or a WIC-upscaled copy (scale > 1).
+    std::vector<BYTE> scaled;  // 32bpp, outW x outH, tightly packed (only when scale > 1)
+    UINT scaledStride = 0;
+    if (scale > 1) {
+        ComPtr<IWICImagingFactory> factory;
+        winrt::check_hresult(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                              IID_PPV_ARGS(&factory)));
+        ComPtr<IWICBitmap> bmp;
+        winrt::check_hresult(factory->CreateBitmapFromMemory(
+            f.width, f.height, GUID_WICPixelFormat32bppBGR, f.stride,
+            static_cast<UINT>(f.bgra.size()), const_cast<BYTE*>(f.bgra.data()), &bmp));
+        ComPtr<IWICBitmapSource> src;
+        winrt::check_hresult(bmp.As(&src));
+        ComPtr<IWICBitmapClipper> clipper;
+        winrt::check_hresult(factory->CreateBitmapClipper(&clipper));
+        WICRect rc{static_cast<INT>(ox), static_cast<INT>(oy), static_cast<INT>(rw), static_cast<INT>(rh)};
+        winrt::check_hresult(clipper->Initialize(src.Get(), &rc));
+        src.Reset();
+        clipper.As(&src);
+        ComPtr<IWICBitmapScaler> scaler;
+        winrt::check_hresult(factory->CreateBitmapScaler(&scaler));
+        winrt::check_hresult(scaler->Initialize(src.Get(), outW, outH, WICBitmapInterpolationModeFant));
+        src.Reset();
+        scaler.As(&src);
+        scaledStride = outW * 4;
+        scaled.resize(static_cast<size_t>(scaledStride) * outH);
+        WICRect all{0, 0, static_cast<INT>(outW), static_cast<INT>(outH)};
+        winrt::check_hresult(
+            src->CopyPixels(&all, scaledStride, static_cast<UINT>(scaled.size()), scaled.data()));
+    }
+
+    wgi::SoftwareBitmap bitmap(wgi::BitmapPixelFormat::Bgra8, static_cast<int32_t>(outW),
+                               static_cast<int32_t>(outH), wgi::BitmapAlphaMode::Ignore);
+    wgi::BitmapBuffer buffer = bitmap.LockBuffer(wgi::BitmapBufferAccessMode::Write);
+    wf::IMemoryBufferReference reference = buffer.CreateReference();
+    auto access = reference.as<IMemoryBufferByteAccessPckvm>();
+    uint8_t* dest = nullptr;
+    uint32_t destCap = 0;
+    winrt::check_hresult(access->GetBuffer(&dest, &destCap));
+    wgi::BitmapPlaneDescription desc = buffer.GetPlaneDescription(0);
+    const size_t rowBytes = static_cast<size_t>(outW) * 4;
+    for (UINT row = 0; row < outH; ++row) {
+        const uint8_t* s = scaled.empty()
+            ? (f.bgra.data() + static_cast<size_t>(oy + row) * f.stride + static_cast<size_t>(ox) * 4)
+            : (scaled.data() + static_cast<size_t>(row) * scaledStride);
+        std::memcpy(dest + desc.StartIndex + static_cast<size_t>(row) * desc.Stride, s, rowBytes);
+    }
+    reference.Close();
+    buffer.Close();
+    return bitmap;
+}
+
+// OCR a sub-rectangle of the frame. `lang` empty => user-profile languages;
+// `requestedScale` < 1 => auto (chooseOcrScale). Line boxes are mapped back to
+// absolute native-target coordinates (offset added, scale divided out) so they can be
+// handed straight to a future move-to/click. On failure returns false with an
+// agent-readable code+message (e.g. language not installed).
+bool recognizeText(const IpcFrame& f, UINT ox, UINT oy, UINT rw, UINT rh,
+                   const std::string& lang, int requestedScale, OcrOutput& out,
+                   std::string& code, std::string& message) {
+    namespace wf = winrt::Windows::Foundation;
+    namespace wg = winrt::Windows::Globalization;
+    namespace wgi = winrt::Windows::Graphics::Imaging;
+    namespace wmo = winrt::Windows::Media::Ocr;
+
+    if (rw == 0 || rh == 0) {
+        code = ipc::kErrBadRequest;
+        message = "empty OCR region";
+        return false;
+    }
+
+    try {
+        // Choose a recognizer: an explicit --lang if installed, else the user's
+        // profile languages. If neither yields an engine, tell the caller exactly
+        // which language packs the host does have.
+        wmo::OcrEngine engine{nullptr};
+        if (!lang.empty()) {
+            wg::Language language{winrt::to_hstring(lang)};
+            if (wmo::OcrEngine::IsLanguageSupported(language)) {
+                engine = wmo::OcrEngine::TryCreateFromLanguage(language);
+            }
+        } else {
+            engine = wmo::OcrEngine::TryCreateFromUserProfileLanguages();
+        }
+        if (!engine) {
+            std::string avail;
+            for (auto const& l : wmo::OcrEngine::AvailableRecognizerLanguages()) {
+                if (!avail.empty()) avail += ", ";
+                avail += winrt::to_string(l.LanguageTag());
+            }
+            if (avail.empty()) avail = "(none — install an OCR language pack)";
+            code = ipc::kErrBadRequest;
+            message = (lang.empty() ? "no OCR recognizer for the user profile languages"
+                                    : ("OCR language '" + lang + "' is not installed")) +
+                      std::string("; installed: ") + avail;
+            return false;
+        }
+
+        // Enlarge small crops so the engine engages and reads sharper glyphs; the full
+        // frame stays at scale 1. Boxes are divided back by `scale` below.
+        const UINT scale = chooseOcrScale(rw, rh, requestedScale);
+        out.appliedScale = static_cast<int>(scale);
+        wgi::SoftwareBitmap bitmap = buildOcrBitmap(f, ox, oy, rw, rh, scale);
+
+        wmo::OcrResult result = engine.RecognizeAsync(bitmap).get();  // blocks (we are MTA)
+        out.text = winrt::to_string(result.Text());
+        out.language = winrt::to_string(engine.RecognizerLanguage().LanguageTag());
+        for (auto const& line : result.Lines()) {
+            OcrLineOut L;
+            L.text = winrt::to_string(line.Text());
+            double minX = 0, minY = 0, maxX = 0, maxY = 0;
+            bool any = false;
+            for (auto const& word : line.Words()) {
+                wf::Rect r = word.BoundingRect();
+                const double x0 = r.X, y0 = r.Y, x1 = r.X + r.Width, y1 = r.Y + r.Height;
+                if (!any) {
+                    minX = x0; minY = y0; maxX = x1; maxY = y1;
+                    any = true;
+                } else {
+                    minX = (std::min)(minX, x0);
+                    minY = (std::min)(minY, y0);
+                    maxX = (std::max)(maxX, x1);
+                    maxY = (std::max)(maxY, y1);
+                }
+            }
+            const double inv = 1.0 / static_cast<double>(scale);  // map box back to native pixels
+            L.x = static_cast<int>(ox) + (any ? static_cast<int>(minX * inv) : 0);
+            L.y = static_cast<int>(oy) + (any ? static_cast<int>(minY * inv) : 0);
+            L.w = any ? static_cast<int>((maxX - minX) * inv + 0.5) : 0;
+            L.h = any ? static_cast<int>((maxY - minY) * inv + 0.5) : 0;
+            out.lines.push_back(std::move(L));
+        }
+        return true;
+    } catch (winrt::hresult_error const& e) {
+        char buf[32];
+        sprintf_s(buf, "0x%08X", static_cast<unsigned>(e.code()));
+        code = ipc::kErrInternal;
+        message = std::string("OCR failed (") + buf + "): " + winrt::to_string(e.message());
+        return false;
+    } catch (const std::exception& e) {
+        code = ipc::kErrInternal;
+        message = std::string("OCR failed: ") + e.what();
+        return false;
+    }
 }
 
 // Small helpers to read forwarded params (client sends flag values as strings).
@@ -716,6 +917,60 @@ std::string IpcServer::dispatch(const std::string& rawRequest) {
             {"regionWidth", meta.srcWidth},
             {"regionHeight", meta.srcHeight},
             {"scale", scale},
+            {"frameId", frame.frameId},
+        };
+        return reply(json{{"ok", true}, {"result", result}});
+    }
+
+    if (cmd == ipc::kCmdGetText) {
+        IpcFrame frame;
+        if (!host_.ipcCopyLatestFrame(frame)) {
+            return fail(ipc::kErrNoFrame, "no video frame captured yet");
+        }
+        UINT ox = 0, oy = 0, rw = frame.width, rh = frame.height;
+        std::string region = paramStr(params, "region");
+        if (!region.empty()) {
+            int x = 0, y = 0, w = 0, h = 0;
+            if (sscanf_s(region.c_str(), "%d,%d,%d,%d", &x, &y, &w, &h) != 4) {
+                return fail(ipc::kErrBadRequest, "region must be 'x,y,w,h'");
+            }
+            // Reject out-of-bounds rather than clamp, so the caller never mistakes a
+            // shrunk crop for the region it asked to read (mirrors get-image).
+            if (x < 0 || y < 0 || w <= 0 || h <= 0 ||
+                static_cast<UINT>(x) + static_cast<UINT>(w) > frame.width ||
+                static_cast<UINT>(y) + static_cast<UINT>(h) > frame.height) {
+                return fail(ipc::kErrBadRequest,
+                            "region " + region + " is out of bounds for the " +
+                                std::to_string(frame.width) + "x" + std::to_string(frame.height) + " frame");
+            }
+            ox = static_cast<UINT>(x);
+            oy = static_cast<UINT>(y);
+            rw = static_cast<UINT>(w);
+            rh = static_cast<UINT>(h);
+        }
+
+        OcrOutput ocr;
+        std::string code, message;
+        const int scale = static_cast<int>(paramLong(params, "scale", 0));  // 0 => auto-upscale
+        if (!recognizeText(frame, ox, oy, rw, rh, paramStr(params, "lang"), scale, ocr, code, message)) {
+            return fail(code.c_str(), message);
+        }
+        json lines = json::array();
+        for (const auto& L : ocr.lines) {
+            lines.push_back({{"text", L.text}, {"x", L.x}, {"y", L.y}, {"w", L.w}, {"h", L.h}});
+        }
+        json result = {
+            {"text", ocr.text},
+            {"language", ocr.language},
+            {"ocrScale", ocr.appliedScale},  // upscale applied before OCR (boxes already mapped back)
+            {"lineCount", ocr.lines.size()},
+            {"lines", lines},
+            {"regionX", ox},       // region OCR'd, in native pixels (0,0 = full frame)
+            {"regionY", oy},
+            {"regionWidth", rw},
+            {"regionHeight", rh},
+            {"targetWidth", frame.width},
+            {"targetHeight", frame.height},
             {"frameId", frame.frameId},
         };
         return reply(json{{"ok", true}, {"result", result}});

@@ -63,6 +63,7 @@ target_link_libraries(pckvm
         mmdevapi
         windowscodecs
         advapi32
+        runtimeobject  # WinRT activation (Windows.Media.Ocr / get-text)
 )
 
 set_target_properties(pckvm PROPERTIES WIN32_EXECUTABLE TRUE)
