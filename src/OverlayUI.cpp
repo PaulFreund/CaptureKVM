@@ -90,12 +90,74 @@ void OverlayUI::newFrame()
 
 void OverlayUI::buildUI(Application& app)
 {
-    if (!initialized_ || !menuVisible_)
+    if (!initialized_)
+    {
+        return;
+    }
+
+    // Always drawn (even with the settings menu closed) so the operator can see at a glance
+    // whether Claude is driving.
+    drawSessionBanner(app);
+
+    if (!menuVisible_)
     {
         return;
     }
 
     drawMenuWindow(app);
+}
+
+void OverlayUI::drawSessionBanner(Application& app)
+{
+    const IpcSessionInfo info = app.ipcSessionStatus();
+    if (info.state == IpcSessionState::Idle)
+    {
+        return;  // nobody holds the lease — no banner
+    }
+    const bool agent = (info.state == IpcSessionState::AgentActive);
+
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float height = ImGui::GetFontSize() + 14.0f;
+    ImGui::SetNextWindowPos(vp->Pos);
+    ImGui::SetNextWindowSize(ImVec2(vp->Size.x, height));
+
+    const ImU32 bg = agent ? IM_COL32(190, 40, 40, 235)    // red  = Claude is driving
+                           : IM_COL32(30, 120, 60, 235);   // green = you have control
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, bg);
+    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, 255));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+
+    const ImGuiWindowFlags flags =
+        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
+        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
+        ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar;
+
+    if (ImGui::Begin("##session_banner", nullptr, flags))
+    {
+        std::string text;
+        if (agent)
+        {
+            text = "CLAUDE IS DRIVING";
+            if (!info.purpose.empty()) text += "  -  " + info.purpose;
+            text += "      |  Ctrl+Alt+P to take control";
+        }
+        else
+        {
+            text = "PAUSED - YOU HAVE CONTROL";
+            if (!info.pausedReason.empty()) text += "  -  " + info.pausedReason;
+            text += "      |  Ctrl+Alt+P to hand back";
+        }
+        const ImVec2 sz = ImGui::CalcTextSize(text.c_str());
+        const ImVec2 win = ImGui::GetWindowSize();
+        ImGui::SetCursorPosX((win.x - sz.x) * 0.5f > 0.0f ? (win.x - sz.x) * 0.5f : 0.0f);
+        ImGui::SetCursorPosY((win.y - sz.y) * 0.5f);
+        ImGui::TextUnformatted(text.c_str());
+    }
+    ImGui::End();
+
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
 }
 
 void OverlayUI::endFrame()

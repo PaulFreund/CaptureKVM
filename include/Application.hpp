@@ -151,6 +151,9 @@ private:
     // from the render loop (TTL/pause-timeout expiry).
     void applySessionForwarding();  // reflect state onto the input manager + refresh snapshot
     void checkSessionExpiry();      // called each frame: enforce TTL and max-pause timeout
+    void pauseForHumanLocked(const std::string& reason);  // AgentActive -> PausedForHuman (lock held)
+    void resumeLocked();                                  // PausedForHuman -> AgentActive (lock held)
+    void toggleSessionPauseFromHost();  // operator take-back/hand-back hotkey (UI thread)
     IpcSessionInfo sessionInfoLocked() const;  // build info while holding sessionMutex_
     std::mutex sessionMutex_;
     IpcSessionState sessionState_ = IpcSessionState::Idle;

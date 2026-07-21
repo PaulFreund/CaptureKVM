@@ -212,8 +212,57 @@ IpcSessionInfo Application::sessionInfoLocked() const
 
 void Application::applySessionForwarding()
 {
-    // Called with sessionMutex_ held. Suspend physical forwarding only while AgentActive.
+    // Called with sessionMutex_ held. Suspend physical forwarding only while AgentActive; the
+    // take-back hotkey is armed whenever a session exists (agent-active or paused).
     inputCaptureManager_.setForwardingSuspended(sessionState_ == IpcSessionState::AgentActive);
+    inputCaptureManager_.setSessionActive(sessionState_ != IpcSessionState::Idle);
+}
+
+// Shared, lock-held session transitions (caller holds sessionMutex_). Used by the IPC
+// pause/resume/request-human paths and the operator take-back hotkey so the behaviour is
+// identical however the transition is triggered.
+void Application::pauseForHumanLocked(const std::string& reason)
+{
+    if (sessionState_ != IpcSessionState::AgentActive)
+    {
+        return;
+    }
+    sessionState_ = IpcSessionState::PausedForHuman;
+    sessionPausedReason_ = reason;
+    sessionPausedTime_ = std::chrono::steady_clock::now();
+    applySessionForwarding();
+    inputCaptureManager_.releaseAllInjected();  // hand a clean device state back to the human
+    logApp("[Session] paused for human (" + reason + ")");
+}
+
+void Application::resumeLocked()
+{
+    if (sessionState_ != IpcSessionState::PausedForHuman)
+    {
+        return;
+    }
+    // Don't count the paused interval against the TTL (the lease is held while paused).
+    sessionAcquiredTime_ += (std::chrono::steady_clock::now() - sessionPausedTime_);
+    sessionState_ = IpcSessionState::AgentActive;
+    sessionPausedReason_.clear();
+    applySessionForwarding();
+    logApp("[Session] resumed");
+}
+
+// Operator-driven take-back / hand-back (Ctrl+Alt+P). Runs on the UI thread from the posted
+// WM_INPUT_CAPTURE_TOGGLE_PAUSE message: agent-active -> paused (human reclaims); paused ->
+// resumed (control handed back); idle -> nothing.
+void Application::toggleSessionPauseFromHost()
+{
+    std::lock_guard<std::mutex> lock(sessionMutex_);
+    if (sessionState_ == IpcSessionState::AgentActive)
+    {
+        pauseForHumanLocked("operator took control (Ctrl+Alt+P)");
+    }
+    else if (sessionState_ == IpcSessionState::PausedForHuman)
+    {
+        resumeLocked();
+    }
 }
 
 IpcSessionResult Application::ipcSessionAcquire(int ttlSeconds, const std::string& purpose)
@@ -273,15 +322,7 @@ IpcSessionResult Application::ipcSessionPause(const std::string& reason)
         r.info = sessionInfoLocked();
         return r;
     }
-    if (sessionState_ == IpcSessionState::AgentActive)
-    {
-        sessionState_ = IpcSessionState::PausedForHuman;
-        sessionPausedReason_ = reason;
-        sessionPausedTime_ = std::chrono::steady_clock::now();
-        applySessionForwarding();
-        inputCaptureManager_.releaseAllInjected();  // hand a clean state back to the human
-        logApp("[Session] paused for human (" + reason + ")");
-    }
+    pauseForHumanLocked(reason);  // no-op unless AgentActive
     r.ok = true;
     r.info = sessionInfoLocked();
     return r;
@@ -298,12 +339,7 @@ IpcSessionResult Application::ipcSessionResume()
         r.info = sessionInfoLocked();
         return r;
     }
-    // Don't count the paused interval against the TTL (the lease is held while paused).
-    sessionAcquiredTime_ += (std::chrono::steady_clock::now() - sessionPausedTime_);
-    sessionState_ = IpcSessionState::AgentActive;
-    sessionPausedReason_.clear();
-    applySessionForwarding();
-    logApp("[Session] resumed");
+    resumeLocked();
     r.ok = true;
     r.info = sessionInfoLocked();
     return r;
@@ -821,6 +857,10 @@ LRESULT CALLBACK Application::windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
         return 0;
     case WM_INPUT_CAPTURE_TOGGLE_FULLSCREEN:
         self->toggleFullscreen();
+        return 0;
+    case WM_INPUT_CAPTURE_TOGGLE_PAUSE:
+        self->toggleSessionPauseFromHost();
+        self->requestImmediateRender();  // update the banner right away
         return 0;
     case WM_INPUT_CAPTURE_UPDATE_CLIP:
         self->inputCaptureManager_.applyCursorClip(wParam != 0);

@@ -12,6 +12,9 @@
 constexpr UINT WM_INPUT_CAPTURE_SHOW_MENU = WM_APP + 0x201;
 constexpr UINT WM_INPUT_CAPTURE_UPDATE_CLIP = WM_APP + 0x202;
 constexpr UINT WM_INPUT_CAPTURE_TOGGLE_FULLSCREEN = WM_APP + 0x203;
+// Operator take-back / resume hotkey (Ctrl+Alt+P): toggles the automation session between
+// agent-active and paused-for-human. Posted from the keyboard hook, handled on the UI thread.
+constexpr UINT WM_INPUT_CAPTURE_TOGGLE_PAUSE = WM_APP + 0x204;
 
 class SerialStreamer;
 
@@ -43,6 +46,11 @@ public:
     void setForwardingSuspended(bool suspended) { forwardingSuspended_.store(suspended, std::memory_order_release); }
     [[nodiscard]] bool forwardingSuspended() const noexcept { return forwardingSuspended_.load(std::memory_order_acquire); }
 
+    // True whenever an automation session exists (agent-active OR paused-for-human). Gates the
+    // operator take-back hotkey so it only fires (and is swallowed) while there's a session to
+    // pause/resume. Thread-safe.
+    void setSessionActive(bool active) { sessionActive_.store(active, std::memory_order_release); }
+
     // ---- Injection API (driven by the IPC automation session) ---------------
     // These maintain their own injected HID state, independent of the physical hook state,
     // and publish boot-format reports. Safe to call from the IPC threads.
@@ -73,6 +81,10 @@ public:
 private:
     static LRESULT CALLBACK keyboardProc(int code, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK mouseProc(int code, WPARAM wParam, LPARAM lParam);
+    // Returns true (and posts WM_INPUT_CAPTURE_TOGGLE_PAUSE) if this event is the operator
+    // take-back hotkey while a session is active — so keyboardProc consumes it. Checked before
+    // the forwarding gate, so it works even while the agent holds the target.
+    bool checkPauseHotkey(WPARAM wParam, const KBDLLHOOKSTRUCT& data);
     static bool shouldConsumeKeyboard(const KBDLLHOOKSTRUCT& data);
     static bool shouldBlockMouse(const MSLLHOOKSTRUCT& data, WPARAM wParam);
 
@@ -111,6 +123,7 @@ private:
     std::atomic<int> targetWidth_{1920};
     std::atomic<int> targetHeight_{1080};
     std::atomic<bool> relativeCaptureActive_{false};
+    std::atomic<bool> sessionActive_{false};        // a session (agent/paused) exists; gates take-back hotkey
     std::atomic<unsigned> injectReportDelayMs_{8};  // pacing between injected reports; see setter
     HHOOK keyboardHook_ = nullptr;
     HHOOK mouseHook_ = nullptr;

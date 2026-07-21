@@ -309,6 +309,12 @@ int cmdHelp(const Args& a) {
             json{{"name", ipc::kCmdSession},
                  {"summary", "hold/release the automation lease that gates injection"},
                  {"usage", "session acquire|release|pause|resume|status [--ttl N] [--purpose STR] [--reason STR]"}},
+            json{{"name", ipc::kCmdRequestHuman},
+                 {"summary", "hand control to the operator for a step you must not do (password, 2FA, consent)"},
+                 {"usage", "request-human --reason STR [--wait-seconds N]"},
+                 {"note", "pauses the session (operator sees the reason on-screen and regains input), then "
+                          "waits up to ~90s for them to hand back. If it returns waiting:true, call it again "
+                          "until resumed:true. The operator hands back with Ctrl+Alt+P."}},
             json{{"name", ipc::kCmdInjectMouse},
                  {"summary", "inject relative mouse motion, buttons, and wheel (needs a session)"},
                  {"usage", "inject-mouse [--move dx,dy] [--down B] [--up B] [--click B [--double]] "
@@ -331,7 +337,10 @@ int cmdHelp(const Args& a) {
         })},
         {"workflow", "Closed loop: session acquire -> get-image/get-text -> decide -> inject-* -> "
                      "get-text (exact text) or get-image to verify -> ... -> session release. Injection "
-                     "needs remote control enabled in settings and an agent-active session."},
+                     "needs remote control enabled in settings and an agent-active session. For steps you "
+                     "must not do (passwords, 2FA, consent) call request-human. The operator can seize or "
+                     "hand back control at any time with Ctrl+Alt+P; while paused, injection is refused, so "
+                     "check session status if an inject returns NO_ACTIVE_SESSION."},
         {"notes", "stdout is always one JSON object. exit 0 ok / 1 command error / 2 connection or usage error."},
     };
     if (a.params.contains("json") || a.format != Format::Human) {
@@ -391,6 +400,84 @@ int cmdForward(const Args& a) {
     return emit(response, a.format, ok ? 0 : 1);
 }
 
+// request-human: pause the session for the operator, then wait (bounded) for them to hand
+// control back. The wait is bounded so it survives the agent's own tool timeout — if it
+// returns waiting:true, the agent simply calls request-human again to keep waiting.
+int cmdRequestHuman(const Args& a) {
+    std::string instance = a.instance;
+    if (instance.empty()) {
+        const auto found = discoverInstances();
+        if (found.empty()) {
+            return emit(makeError(ipc::kErrNotConnected, "no pckvm instance found",
+                                  "start pckvm, or check: pckvmctl list"), a.format, 2);
+        }
+        if (found.size() > 1) {
+            return emit(makeError(ipc::kErrInstanceRequired,
+                                  "multiple instances running; choose one with --instance",
+                                  "see: pckvmctl list"), a.format, 2);
+        }
+        instance = found.front();
+    }
+
+    auto makeReq = [&](const char* cmd, const json& params, const json& args) {
+        LARGE_INTEGER qpc{};
+        QueryPerformanceCounter(&qpc);
+        json req = {
+            {"protocolVersion", ipc::kProtocolVersion},
+            {"requestId", std::to_string(GetCurrentProcessId()) + "-" + std::to_string(qpc.QuadPart)},
+            {"cmd", cmd},
+            {"params", params},
+        };
+        if (!args.empty()) req["args"] = args;
+        return req;
+    };
+
+    // 1) Pause for the human (records the reason -> shown in the on-screen banner).
+    json pauseResp;
+    {
+        PipeResult r = transact(instance, makeReq(ipc::kCmdRequestHuman, a.params, json::array()),
+                                a.timeoutMs, pauseResp);
+        if (!r.ok) return emit(r.error, a.format, 2);
+        if (!pauseResp.value("ok", false)) return emit(pauseResp, a.format, 1);
+    }
+
+    // 2) Poll session status until the operator hands control back (agent-active), the session
+    //    ends (idle), or our bounded wait elapses (still paused -> caller re-invokes).
+    long waitSeconds = 90;
+    if (a.params.contains("wait-seconds") && a.params["wait-seconds"].is_string()) {
+        const long v = std::strtol(a.params["wait-seconds"].get<std::string>().c_str(), nullptr, 10);
+        if (v > 0) waitSeconds = v;
+    }
+    const DWORD start = GetTickCount();
+    const DWORD budgetMs = static_cast<DWORD>(waitSeconds) * 1000u;
+    for (;;) {
+        Sleep(1500);
+        json statusResp;
+        PipeResult r = transact(instance, makeReq(ipc::kCmdSession, json::object(), json::array({"status"})),
+                                a.timeoutMs, statusResp);
+        if (!r.ok) return emit(r.error, a.format, 2);
+        std::string state;
+        if (statusResp.contains("result") && statusResp["result"].is_object()) {
+            state = statusResp["result"].value("state", std::string());
+        }
+        if (state == "agent-active") {
+            return emit(json{{"ok", true}, {"result", {{"resumed", true}, {"state", state}}}}, a.format, 0);
+        }
+        if (state == "idle") {
+            return emit(json{{"ok", true},
+                             {"result", {{"resumed", false}, {"sessionEnded", true}, {"state", state}}}},
+                        a.format, 0);
+        }
+        if (GetTickCount() - start >= budgetMs) {
+            return emit(json{{"ok", true},
+                             {"result", {{"resumed", false}, {"waiting", true},
+                                         {"state", state.empty() ? std::string("paused-for-human") : state},
+                                         {"hint", "operator has not handed back yet; call request-human again to keep waiting"}}}},
+                        a.format, 0);
+        }
+    }
+}
+
 }  // namespace
 
 namespace {
@@ -426,5 +513,6 @@ int main() {
     }
     if (a.command == ipc::kCmdList) return cmdList(a);
     if (a.command == ipc::kCmdHelp) return cmdHelp(a);
+    if (a.command == ipc::kCmdRequestHuman) return cmdRequestHuman(a);
     return cmdForward(a);
 }

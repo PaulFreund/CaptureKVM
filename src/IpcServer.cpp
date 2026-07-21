@@ -803,6 +803,28 @@ std::string IpcServer::dispatch(const std::string& rawRequest) {
         return reply(json{{"ok", true}, {"result", infoJson(sr.info)}});
     }
 
+    if (cmd == ipc::kCmdRequestHuman) {
+        // The agent asks the operator to take over a step it must not do itself (password,
+        // 2FA, consent). Same state transition as `session pause`, named for intent; the
+        // reason is shown in the on-screen banner. The client then waits for the operator to
+        // hand control back (Ctrl+Alt+P or `session resume`).
+        IpcSessionResult sr = host_.ipcSessionPause(paramStr(params, "reason"));
+        json info = {
+            {"state", IpcSessionStateName(sr.info.state)},
+            {"purpose", sr.info.purpose},
+            {"pausedReason", sr.info.pausedReason},
+            {"ttlRemainingMs", sr.info.ttlRemainingMs},
+            {"remoteControlEnabled", sr.info.remoteControlEnabled},
+        };
+        if (!sr.ok) {
+            return reply(json{{"ok", false},
+                              {"error", {{"code", sr.errorCode.empty() ? ipc::kErrInternal : sr.errorCode},
+                                         {"message", sr.errorMessage}}},
+                              {"result", info}});
+        }
+        return reply(json{{"ok", true}, {"result", info}});
+    }
+
     auto injectFail = [&](const IpcInjectResult& ir) -> std::string {
         json body = {{"ok", false},
                      {"error", {{"code", ir.errorCode.empty() ? ipc::kErrInternal : ir.errorCode},

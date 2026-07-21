@@ -41,6 +41,8 @@ namespace
     }
 
     constexpr UINT kMenuHotkeyVirtualKey = 'M';
+    // Operator take-back / resume hotkey: Ctrl+Alt+P (with the P key here; Ctrl+Alt read live).
+    constexpr UINT kPauseHotkeyVirtualKey = 'P';
 
     bool isMenuModifierKey(UINT vk)
     {
@@ -380,6 +382,14 @@ LRESULT CALLBACK InputCaptureManager::keyboardProc(int code, WPARAM wParam, LPAR
 
     if (self && self->enabled_.load(std::memory_order_acquire))
     {
+        // Operator take-back / resume hotkey is checked first — before the cursor-bounds gate
+        // and before forwarding suspension — so the operator can always reclaim (or hand back)
+        // control while the agent holds the session, regardless of where the cursor is.
+        if (self->checkPauseHotkey(wParam, *data))
+        {
+            return 1;  // consume the hotkey
+        }
+
         const bool within = self->shouldConsumeKeyboard(*data);
         const UINT vkCode = static_cast<UINT>(data->vkCode);
         const bool chordEnabled = self->menuChordEnabled_.load(std::memory_order_acquire);
@@ -454,6 +464,36 @@ LRESULT CALLBACK InputCaptureManager::mouseProc(int code, WPARAM wParam, LPARAM 
     }
 
     return CallNextHookEx(nullptr, code, wParam, lParam);
+}
+
+bool InputCaptureManager::checkPauseHotkey(WPARAM wParam, const KBDLLHOOKSTRUCT& data)
+{
+    // Only meaningful while a session exists — otherwise let Ctrl+Alt+P pass through untouched.
+    if (!sessionActive_.load(std::memory_order_acquire))
+    {
+        return false;
+    }
+    const bool keyDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
+    if (!keyDown || (data.flags & LLKHF_INJECTED) != 0)
+    {
+        return false;
+    }
+    if (static_cast<UINT>(data.vkCode) != kPauseHotkeyVirtualKey)
+    {
+        return false;
+    }
+    // Read the modifiers live: while forwarding is suspended we don't track them ourselves.
+    const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+    if (!ctrl || !alt)
+    {
+        return false;
+    }
+    if (HWND target = targetWindow_.load(std::memory_order_acquire))
+    {
+        PostMessage(target, WM_INPUT_CAPTURE_TOGGLE_PAUSE, 0, 0);
+    }
+    return true;
 }
 
 void InputCaptureManager::handleKeyboardEvent(WPARAM wParam, const KBDLLHOOKSTRUCT& data)
