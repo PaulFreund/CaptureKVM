@@ -15,6 +15,8 @@
 
 #include <windows.h>
 
+#include <shellapi.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -365,8 +367,32 @@ int cmdForward(const Args& a) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
-    Args a = parseArgs(argc, argv);
+namespace {
+std::string wideToUtf8(const wchar_t* w) {
+    if (!w || !*w) return {};
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return {};
+    std::string s(static_cast<std::size_t>(n - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
+    return s;
+}
+}  // namespace
+
+int main() {
+    // Read the UNICODE command line and convert to UTF-8 ourselves. The ANSI argv would
+    // mangle non-ASCII --type text (umlauts, etc.) before it reaches the target.
+    int wargc = 0;
+    LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+    std::vector<std::string> store;
+    store.reserve(wargc > 0 ? static_cast<std::size_t>(wargc) : 1);
+    for (int i = 0; i < wargc; ++i) store.push_back(wideToUtf8(wargv[i]));
+    if (wargv) LocalFree(wargv);
+
+    std::vector<char*> argv;
+    for (auto& s : store) argv.push_back(const_cast<char*>(s.c_str()));
+    argv.push_back(nullptr);
+
+    Args a = parseArgs(static_cast<int>(store.size()), argv.data());
     if (a.usageError) {
         return emit(makeError(ipc::kErrBadRequest, a.usageMessage,
                               "try: pckvmctl help"),

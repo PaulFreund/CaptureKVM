@@ -1605,3 +1605,134 @@ bool InputCaptureManager::parseKeyCombo(const std::string& combo, std::uint8_t& 
     }
     return haveKey || modsOut != 0;
 }
+
+bool InputCaptureManager::charToKeystroke(char32_t cp, const std::string& layout,
+                                          std::uint8_t& usageOut, std::uint8_t& modsOut)
+{
+    constexpr std::uint8_t SH = 0x02;  // left shift
+    constexpr std::uint8_t AG = 0x40;  // right alt (AltGr)
+    usageOut = 0;
+    modsOut = 0;
+    const bool de = (layout == "de");
+
+    switch (cp)
+    {
+        case U' ':  usageOut = 0x2C; return true;
+        case U'\t': usageOut = 0x2B; return true;
+        case U'\n': usageOut = 0x28; return true;
+        case U'\r': return false;  // ignore CR
+        default: break;
+    }
+
+    // Letters. On QWERTZ, y and z are swapped relative to the US usages.
+    if (cp >= U'a' && cp <= U'z')
+    {
+        const char c = static_cast<char>(cp);
+        if (de && c == 'z') { usageOut = 0x1C; return true; }
+        if (de && c == 'y') { usageOut = 0x1D; return true; }
+        usageOut = static_cast<std::uint8_t>(0x04 + (c - 'a'));
+        return true;
+    }
+    if (cp >= U'A' && cp <= U'Z')
+    {
+        std::uint8_t u = 0, m = 0;
+        charToKeystroke(static_cast<char32_t>(cp - U'A' + U'a'), layout, u, m);
+        usageOut = u;
+        modsOut = SH;
+        return true;
+    }
+
+    if (!de)
+    {
+        switch (cp)
+        {
+            case U'1': usageOut=0x1E; return true; case U'!': usageOut=0x1E; modsOut=SH; return true;
+            case U'2': usageOut=0x1F; return true; case U'@': usageOut=0x1F; modsOut=SH; return true;
+            case U'3': usageOut=0x20; return true; case U'#': usageOut=0x20; modsOut=SH; return true;
+            case U'4': usageOut=0x21; return true; case U'$': usageOut=0x21; modsOut=SH; return true;
+            case U'5': usageOut=0x22; return true; case U'%': usageOut=0x22; modsOut=SH; return true;
+            case U'6': usageOut=0x23; return true; case U'^': usageOut=0x23; modsOut=SH; return true;
+            case U'7': usageOut=0x24; return true; case U'&': usageOut=0x24; modsOut=SH; return true;
+            case U'8': usageOut=0x25; return true; case U'*': usageOut=0x25; modsOut=SH; return true;
+            case U'9': usageOut=0x26; return true; case U'(': usageOut=0x26; modsOut=SH; return true;
+            case U'0': usageOut=0x27; return true; case U')': usageOut=0x27; modsOut=SH; return true;
+            case U'-': usageOut=0x2D; return true; case U'_': usageOut=0x2D; modsOut=SH; return true;
+            case U'=': usageOut=0x2E; return true; case U'+': usageOut=0x2E; modsOut=SH; return true;
+            case U'[': usageOut=0x2F; return true; case U'{': usageOut=0x2F; modsOut=SH; return true;
+            case U']': usageOut=0x30; return true; case U'}': usageOut=0x30; modsOut=SH; return true;
+            case U'\\':usageOut=0x31; return true; case U'|': usageOut=0x31; modsOut=SH; return true;
+            case U';': usageOut=0x33; return true; case U':': usageOut=0x33; modsOut=SH; return true;
+            case U'\'':usageOut=0x34; return true; case U'"': usageOut=0x34; modsOut=SH; return true;
+            case U'`': usageOut=0x35; return true; case U'~': usageOut=0x35; modsOut=SH; return true;
+            case U',': usageOut=0x36; return true; case U'<': usageOut=0x36; modsOut=SH; return true;
+            case U'.': usageOut=0x37; return true; case U'>': usageOut=0x37; modsOut=SH; return true;
+            case U'/': usageOut=0x38; return true; case U'?': usageOut=0x38; modsOut=SH; return true;
+            default: return false;
+        }
+    }
+
+    // DE QWERTZ: digits/symbols, umlauts, and the AltGr characters used in code.
+    switch (cp)
+    {
+        case U'1': usageOut=0x1E; return true; case U'!': usageOut=0x1E; modsOut=SH; return true;
+        case U'2': usageOut=0x1F; return true; case U'"': usageOut=0x1F; modsOut=SH; return true;
+        case U'3': usageOut=0x20; return true; case U'§': usageOut=0x20; modsOut=SH; return true;  // paragraph (shift+3)
+        case U'4': usageOut=0x21; return true; case U'$': usageOut=0x21; modsOut=SH; return true;
+        case U'5': usageOut=0x22; return true; case U'%': usageOut=0x22; modsOut=SH; return true;
+        case U'6': usageOut=0x23; return true; case U'&': usageOut=0x23; modsOut=SH; return true;
+        case U'7': usageOut=0x24; return true; case U'/': usageOut=0x24; modsOut=SH; return true;
+        case U'8': usageOut=0x25; return true; case U'(': usageOut=0x25; modsOut=SH; return true;
+        case U'9': usageOut=0x26; return true; case U')': usageOut=0x26; modsOut=SH; return true;
+        case U'0': usageOut=0x27; return true; case U'=': usageOut=0x27; modsOut=SH; return true;
+        case U'ß': usageOut=0x2D; return true;              // ß
+        case U'?': usageOut=0x2D; modsOut=SH; return true;
+        case U'{': usageOut=0x24; modsOut=AG; return true;       // AltGr+7
+        case U'[': usageOut=0x25; modsOut=AG; return true;       // AltGr+8
+        case U']': usageOut=0x26; modsOut=AG; return true;       // AltGr+9
+        case U'}': usageOut=0x27; modsOut=AG; return true;       // AltGr+0
+        case U'\\':usageOut=0x2D; modsOut=AG; return true;       // AltGr+ß
+        case U'@': usageOut=0x14; modsOut=AG; return true;       // AltGr+q
+        case U'€': usageOut=0x08; modsOut=AG; return true;  // € AltGr+e
+        case U'ü': usageOut=0x2F; return true; case U'Ü': usageOut=0x2F; modsOut=SH; return true;  // ü Ü
+        case U'+': usageOut=0x30; return true; case U'*': usageOut=0x30; modsOut=SH; return true;
+        case U'~': usageOut=0x30; modsOut=AG; return true;       // AltGr++
+        case U'ö': usageOut=0x33; return true; case U'Ö': usageOut=0x33; modsOut=SH; return true;  // ö Ö
+        case U'ä': usageOut=0x34; return true; case U'Ä': usageOut=0x34; modsOut=SH; return true;  // ä Ä
+        case U'#': usageOut=0x32; return true; case U'\'': usageOut=0x32; modsOut=SH; return true;
+        case U'^': usageOut=0x35; return true; case U'°': usageOut=0x35; modsOut=SH; return true;       // ^ °
+        case U',': usageOut=0x36; return true; case U';': usageOut=0x36; modsOut=SH; return true;
+        case U'.': usageOut=0x37; return true; case U':': usageOut=0x37; modsOut=SH; return true;
+        case U'-': usageOut=0x38; return true; case U'_': usageOut=0x38; modsOut=SH; return true;
+        case U'<': usageOut=0x64; return true; case U'>': usageOut=0x64; modsOut=SH; return true;
+        case U'|': usageOut=0x64; modsOut=AG; return true;       // AltGr+<
+        default: return false;
+    }
+}
+
+void InputCaptureManager::injectType(const std::string& utf8, const std::string& layout,
+                                     std::vector<std::string>& unmappedOut)
+{
+    std::size_t i = 0;
+    while (i < utf8.size())
+    {
+        const unsigned char c0 = static_cast<unsigned char>(utf8[i]);
+        char32_t cp = c0;
+        std::size_t len = 1;
+        auto cont = [&](std::size_t k) { return static_cast<char32_t>(static_cast<unsigned char>(utf8[i + k]) & 0x3F); };
+        if (c0 < 0x80) { cp = c0; len = 1; }
+        else if ((c0 >> 5) == 0x6 && i + 1 < utf8.size()) { cp = ((c0 & 0x1F) << 6) | cont(1); len = 2; }
+        else if ((c0 >> 4) == 0xE && i + 2 < utf8.size()) { cp = ((c0 & 0x0F) << 12) | (cont(1) << 6) | cont(2); len = 3; }
+        else if ((c0 >> 3) == 0x1E && i + 3 < utf8.size()) { cp = ((c0 & 0x07) << 18) | (cont(1) << 12) | (cont(2) << 6) | cont(3); len = 4; }
+
+        std::uint8_t usage = 0, mods = 0;
+        if (charToKeystroke(cp, layout, usage, mods) && usage != 0)
+        {
+            injectKeyTap(usage, mods);
+        }
+        else
+        {
+            unmappedOut.push_back(utf8.substr(i, len));
+        }
+        i += len;
+    }
+}

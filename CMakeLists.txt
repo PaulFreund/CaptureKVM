@@ -37,7 +37,9 @@ target_include_directories(pckvm
 )
 
 if(MSVC)
-    target_compile_options(pckvm PRIVATE /permissive- /Zc:__cplusplus /MP)
+    # /utf-8: treat source (and narrow execution charset) as UTF-8, so the layout tables in
+    # InputCapture.cpp can use literal characters (umlauts, EUR, etc.) portably.
+    target_compile_options(pckvm PRIVATE /permissive- /Zc:__cplusplus /MP /utf-8)
     target_compile_definitions(pckvm PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 endif()
 
@@ -85,4 +87,4 @@ if(MSVC)
     target_compile_definitions(pckvmctl PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 endif()
 
-target_link_libraries(pckvmctl PRIVATE advapi32)
+target_link_libraries(pckvmctl PRIVATE advapi32 shell32)

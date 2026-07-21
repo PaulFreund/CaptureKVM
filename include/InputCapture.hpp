@@ -50,6 +50,10 @@ public:
     void injectKeyUsage(std::uint8_t usage, bool down);         // add/remove a held key + send
     void injectModifier(std::uint8_t modBit, bool down);
     void injectKeyTap(std::uint8_t usage, std::uint8_t modifiers);  // mods+key down then up
+    // Type UTF-8 text using the target keyboard layout ("de"|"us"). Characters that cannot
+    // be mapped are appended to unmappedOut (as UTF-8 strings) and skipped.
+    void injectType(const std::string& utf8, const std::string& layout,
+                    std::vector<std::string>& unmappedOut);
     void releaseInjectedKeys();                                 // zero keyboard report
     void releaseAllInjected();                                  // both mouse buttons and keys
 
@@ -59,6 +63,9 @@ public:
     static std::uint8_t keyNameToUsage(const std::string& name);        // a|enter|f1|usage:0x04|...
     // Parse "ctrl+alt+del" into a modifier mask + the final non-modifier key usage.
     static bool parseKeyCombo(const std::string& combo, std::uint8_t& usageOut, std::uint8_t& modsOut);
+    // Map one Unicode code point to a HID usage + modifier mask for the given layout.
+    static bool charToKeystroke(char32_t cp, const std::string& layout,
+                                std::uint8_t& usageOut, std::uint8_t& modsOut);
 
 private:
     static LRESULT CALLBACK keyboardProc(int code, WPARAM wParam, LPARAM lParam);

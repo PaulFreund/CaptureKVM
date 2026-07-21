@@ -644,7 +644,9 @@ std::string IpcServer::dispatch(const std::string& rawRequest) {
         ka.releaseAll = paramBool(params, "release-all");
         IpcInjectResult ir = host_.ipcInjectKeyboard(ka);
         if (!ir.ok) return injectFail(ir);
-        return reply(json{{"ok", true}, {"result", {{"injected", "keyboard"}}}});
+        json result = {{"injected", "keyboard"}};
+        if (!ir.unmapped.empty()) result["unmapped"] = ir.unmapped;  // chars we could not type
+        return reply(json{{"ok", true}, {"result", result}});
     }
 
     if (cmd == ipc::kCmdGetImage) {

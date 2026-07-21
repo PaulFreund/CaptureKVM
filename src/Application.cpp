@@ -474,10 +474,16 @@ IpcInjectResult Application::ipcInjectKeyboard(const IpcKeyboardAction& a)
             return r;
         }
     }
-    if (!a.type.empty())
+    std::string layout = a.layout;
+    if (layout.empty())
     {
-        r.errorCode = "NOT_IMPLEMENTED";
-        r.errorMessage = "--type is not wired up yet; use --tap/--down/--up for now";
+        std::lock_guard<std::mutex> lock(sessionMutex_);
+        layout = settings_.targetLayout;
+    }
+    if (!a.type.empty() && layout != "de" && layout != "us")
+    {
+        r.errorCode = "BAD_REQUEST";
+        r.errorMessage = "unknown layout '" + layout + "' (use de|us)";
         return r;
     }
 
@@ -494,6 +500,10 @@ IpcInjectResult Application::ipcInjectKeyboard(const IpcKeyboardAction& a)
         std::uint8_t u = 0, m = 0;
         InputCaptureManager::parseKeyCombo(combo, u, m);
         inputCaptureManager_.injectKeyTap(u, m);
+    }
+    if (!a.type.empty())
+    {
+        inputCaptureManager_.injectType(a.type, layout, r.unmapped);
     }
     for (const auto& t : a.up)
     {
