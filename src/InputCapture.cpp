@@ -25,11 +25,10 @@ namespace
     constexpr int kMouseDeltaMax = 127;
     constexpr int kMouseDeltaMin = -127;
 
-    // Pace between injected HID reports. The bridge currently keeps only one pending report
-    // per type, so a burst sent back-to-back over UART can collapse before USB drains it
-    // (only the first report survives). Spacing reports lets each reach the target. A proper
-    // firmware FIFO (design RV1) will let this shrink toward the poll interval.
-    constexpr DWORD kInjectReportDelayMs = 8;
+    // Pacing between injected HID reports is per-instance (AppSettings::injectReportDelayMs,
+    // pushed in via InputCaptureManager::setInjectReportDelayMs). The old single-slot bridge
+    // needed ~8 ms so a burst didn't collapse before USB drained it; a bridge running the
+    // per-type FIFO firmware absorbs the burst and can run this at 0.
 
     void logInput(const std::string& message)
     {
@@ -1399,7 +1398,7 @@ void InputCaptureManager::injectMouseMove(int dx, int dy)
             static_cast<std::uint8_t>(dy8),
             0, 0};
         streamer_.publishMouseReport(report);
-        Sleep(kInjectReportDelayMs);
+        Sleep(injectReportDelayMs_.load(std::memory_order_acquire));
     } while (dx != 0 || dy != 0);
 }
 
@@ -1417,7 +1416,7 @@ void InputCaptureManager::injectMouseButton(std::uint8_t buttonBit, bool down)
     }
     std::array<std::uint8_t, 5> report{static_cast<std::uint8_t>(injectedButtons_ & 0x1F), 0, 0, 0, 0};
     streamer_.publishMouseReport(report);
-    Sleep(kInjectReportDelayMs);
+    Sleep(injectReportDelayMs_.load(std::memory_order_acquire));
 }
 
 void InputCaptureManager::injectMouseWheel(std::int8_t wheel, std::int8_t pan)
@@ -1428,7 +1427,7 @@ void InputCaptureManager::injectMouseWheel(std::int8_t wheel, std::int8_t pan)
         static_cast<std::uint8_t>(injectedButtons_ & 0x1F), 0, 0,
         static_cast<std::uint8_t>(wheel), static_cast<std::uint8_t>(pan)};
     streamer_.publishMouseReport(report);
-    Sleep(kInjectReportDelayMs);
+    Sleep(injectReportDelayMs_.load(std::memory_order_acquire));
 }
 
 void InputCaptureManager::releaseInjectedMouse()
@@ -1448,7 +1447,7 @@ void InputCaptureManager::sendInjectedKeyboardLocked()
         report[2 + i] = injectedKeys_[i];
     }
     streamer_.publishKeyboardReport(report);
-    Sleep(kInjectReportDelayMs);
+    Sleep(injectReportDelayMs_.load(std::memory_order_acquire));
 }
 
 void InputCaptureManager::injectKeyUsage(std::uint8_t usage, bool down)

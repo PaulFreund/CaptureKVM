@@ -1075,6 +1075,7 @@ void Application::loadPersistentSettings()
     }
     settings_.mouseAbsoluteMode = false;
     inputCaptureManager_.setAbsoluteMode(settings_.mouseAbsoluteMode);
+    inputCaptureManager_.setInjectReportDelayMs(settings_.injectReportDelayMs);
     audioEnabled_ = shouldEnableCaptureAudio();
 }
 

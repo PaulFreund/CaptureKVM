@@ -29,6 +29,9 @@ public:
     void setTargetResolution(int width, int height);
     void setVideoViewport(const RECT& viewport, bool valid);
     void setMenuChordEnabled(bool enabled);
+    // Milliseconds paced between injected HID reports. 8 suits the old single-slot bridge;
+    // a FIFO-firmware bridge can run this at 0. Thread-safe.
+    void setInjectReportDelayMs(unsigned ms) { injectReportDelayMs_.store(ms, std::memory_order_release); }
     [[nodiscard]] bool relativeCaptureActive() const noexcept { return relativeCaptureActive_.load(std::memory_order_acquire); }
     void requestCursorUncapture();
     void setMenuOpen(bool open);
@@ -108,6 +111,7 @@ private:
     std::atomic<int> targetWidth_{1920};
     std::atomic<int> targetHeight_{1080};
     std::atomic<bool> relativeCaptureActive_{false};
+    std::atomic<unsigned> injectReportDelayMs_{8};  // pacing between injected reports; see setter
     HHOOK keyboardHook_ = nullptr;
     HHOOK mouseHook_ = nullptr;
     POINT lastMousePoint_{};

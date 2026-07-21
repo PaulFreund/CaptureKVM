@@ -42,6 +42,11 @@ struct AppSettings {
     std::string targetLayout = "de";          // keyboard layout for --type mapping
     bool remoteControlEnabled = false;        // gate for injection commands (later steps)
     bool bridgeAbsoluteMouse = false;         // manually-configured absolute-mouse capability
+    // Milliseconds paced between injected HID reports. The old single-slot bridge firmware
+    // needed ~8 ms so bursts didn't collapse; a bridge running the per-type FIFO firmware can
+    // drop this toward 0. Per-instance so a mixed fleet (some bridges flashed, some not) stays
+    // correct. Default 8 = safe on un-flashed bridges.
+    unsigned int injectReportDelayMs = 8;
     HotkeyConfig menuHotkey;
 };
 

@@ -538,7 +538,7 @@ already provides.
    `PIPE_REJECT_REMOTE_CLIENTS` + stop-event/`CancelIoEx`; main-thread command queue +
    `StateSnapshot`; `list`, `get-state`, `get-image` (frameId + `--wait-new`, region, temp ring).
 2. **Truthful ordered delivery**: firmware per-type FIFO (RV1); host drop-policy/backpressure +
-   honest `ok` semantics (RV2).
+   honest `ok` semantics (RV2). — ✅ FIFO + backpressure built 2026-07-21 (§8f).
 3. **Input arbiter / leased session** (RV3) + **atomic action batches**: `tap`, `type`,
    `click`, `wheel`, `move`, `drag` — drag/chords must be atomic, not multi-command.
 4. **Closed-loop sync**: fresh-frame fences wired through inject→`get-image`.
@@ -546,6 +546,31 @@ already provides.
 6. **Absolute mouse** — only after descriptor validation (RV9); expose `verified:false`.
 7. **Later**: persistent holds, runtime config, approximate slam positioning; LED back-channel
    (§8a R4); `pckvm-agent` sidecar. (USB mass storage — decided NO, §8b.)
+
+## 8f. Built: firmware FIFO + host pacing setting (2026-07-21)
+
+The bridge kept **one** pending HID report per type; a burst that arrived faster than the USB
+endpoint drained overwrote the slot, so only its last frame survived (RV1 — the "only H typed"
+collapse). The host worked around it by pacing 8 ms between reports.
+
+**Firmware** (`CaptureKVMBridge/main/usb_hs_device.c`): the single slots are now per-type
+**FreeRTOS queues** (128 deep). The producer (UART task) enqueues each report in order; the
+consumer (poll task) drains peek→send→pop, so a busy endpoint leaves a report queued rather than
+dropping it. When the queue is momentarily full the producer blocks briefly (backpressure — safe
+because the UART task outranks the poll task and the driver has a 32 KB RX buffer); a *sustained*
+overflow drops the newest report and counts it, instead of silently collapsing the burst.
+
+**Host** (`AppSettings::injectReportDelayMs`, default 8): the per-report pacing is now a
+**per-instance setting** rather than a global constant, so a mixed fleet stays correct — a bridge
+still on the old firmware keeps 8 ms; a FIFO-flashed bridge runs at 0. Applied through
+`InputCaptureManager::setInjectReportDelayMs`.
+
+**Verified live** (Mac bridge flashed, host at delay 0): a 37-char burst and a 114-char burst
+(~228 reports, well past the 128-deep queue) both typed **exactly**, with zero drops — the
+backpressure self-paced the over-length burst to USB drain rate. The old single-slot firmware
+collapsed both. Still open (RV2's honest-`ok` half): the drop counter is logged on the bridge but
+not yet reported back to the host; a bridge→host status channel is future work, as is
+verified/chunked typing for inputs long enough to outrun the UART buffer.
 
 ## 8e. Human-in-the-loop: sessions, pause/resume, handoff (2026-07-08)
 
