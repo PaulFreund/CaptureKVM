@@ -18,6 +18,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -154,7 +155,9 @@ private:
     // Automation session state (guarded by sessionMutex_). Mutated from IPC threads and
     // from the render loop (TTL/pause-timeout expiry).
     void applySessionForwarding();  // reflect state onto the input manager + refresh snapshot
-    void checkSessionExpiry();      // called each frame: enforce TTL and max-pause timeout
+    void checkSessionExpiry();      // enforce TTL and max-pause timeout
+    void startExpiryWatchdog();     // run checkSessionExpiry on a thread independent of the render loop
+    void stopExpiryWatchdog();
     void pauseForHumanLocked(const std::string& reason, bool requiresHuman);  // AgentActive -> PausedForHuman
     void resumeLocked();                                  // PausedForHuman -> AgentActive (lock held)
     void toggleSessionPauseFromHost();  // operator take-back/hand-back hotkey (UI thread)
@@ -170,5 +173,9 @@ private:
     int sessionTtlSeconds_ = 0;
     std::chrono::steady_clock::time_point sessionAcquiredTime_{};
     std::chrono::steady_clock::time_point sessionPausedTime_{};
-    static constexpr int kMaxPauseSeconds = 900;  // a forgotten paused session self-releases
+    static constexpr int kMaxPauseSeconds = 900;   // a forgotten paused session self-releases
+    static constexpr int kDefaultTtlSeconds = 300;
+    static constexpr int kMaxTtlSeconds = 900;     // hard ceiling on an agent-requested lease TTL
+    std::thread expiryWatchdog_;                   // enforces the lease TTL off the render thread
+    std::atomic<bool> watchdogRunning_{false};
 };

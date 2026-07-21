@@ -306,6 +306,17 @@ IpcSessionResult Application::ipcSessionAcquire(int ttlSeconds, const std::strin
         r.info = sessionInfoLocked();
         return r;
     }
+    // SAFETY: never grant agent control unless the operator's take-back hotkey is actually armed
+    // (the low-level keyboard hook is installed). Otherwise the agent could inject with no way for
+    // the operator to reclaim. This couples "agent may act" to "operator may reclaim".
+    if (!inputCaptureManager_.isEnabled())
+    {
+        r.errorCode = "RECLAIM_UNAVAILABLE";
+        r.errorMessage = "input capture (and the take-back hotkey) is not active; enable it before "
+                         "granting agent control so control can always be reclaimed";
+        r.info = sessionInfoLocked();
+        return r;
+    }
     if (sessionState_ != IpcSessionState::Idle)
     {
         r.errorCode = "SESSION_BUSY";
@@ -317,7 +328,10 @@ IpcSessionResult Application::ipcSessionAcquire(int ttlSeconds, const std::strin
     sessionPurpose_ = purpose;
     sessionPausedReason_.clear();
     sessionResumeRequiresHuman_ = false;  // a fresh lease starts without a pending human checkpoint
-    sessionTtlSeconds_ = ttlSeconds > 0 ? ttlSeconds : 300;
+    // Clamp the agent-chosen TTL to a hard ceiling so a misbehaving agent can't disable the
+    // unattended auto-release by requesting a near-infinite lease.
+    int ttl = ttlSeconds > 0 ? ttlSeconds : kDefaultTtlSeconds;
+    sessionTtlSeconds_ = ttl > kMaxTtlSeconds ? kMaxTtlSeconds : ttl;
     sessionAcquiredTime_ = std::chrono::steady_clock::now();
     applySessionForwarding();
     inputCaptureManager_.releaseAllInjected();  // start the handoff from a known-zero device state
@@ -464,8 +478,36 @@ void Application::checkSessionExpiry()
         sessionState_ = IpcSessionState::Idle;
         sessionPurpose_.clear();
         sessionPausedReason_.clear();
+        sessionResumeRequiresHuman_ = false;
         applySessionForwarding();
         inputCaptureManager_.releaseAllInjected();  // fail-safe: drop any held keys/buttons
+    }
+}
+
+void Application::startExpiryWatchdog()
+{
+    if (watchdogRunning_.exchange(true, std::memory_order_acq_rel))
+    {
+        return;  // already running
+    }
+    expiryWatchdog_ = std::thread([this]() {
+        while (watchdogRunning_.load(std::memory_order_acquire))
+        {
+            checkSessionExpiry();  // thread-safe (locks sessionMutex_); independent of the render loop
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        }
+    });
+}
+
+void Application::stopExpiryWatchdog()
+{
+    if (!watchdogRunning_.exchange(false, std::memory_order_acq_rel))
+    {
+        return;
+    }
+    if (expiryWatchdog_.joinable())
+    {
+        expiryWatchdog_.join();
     }
 }
 
@@ -734,9 +776,13 @@ int Application::run()
         }
     }
 
+    // SAFETY: enforce the lease TTL / max-pause on a dedicated thread, independent of the render
+    // loop, so a UI/render stall can never leave the agent injecting with the auto-release frozen.
+    startExpiryWatchdog();
     logApp("[App] Entering render loop");
     renderLoop();
     logApp("[App] Render loop exited");
+    stopExpiryWatchdog();
 
     if (ipcServer_)
     {
