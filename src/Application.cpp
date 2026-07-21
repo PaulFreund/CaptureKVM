@@ -293,6 +293,7 @@ IpcSessionResult Application::ipcSessionAcquire(int ttlSeconds, const std::strin
     sessionState_ = IpcSessionState::AgentActive;
     sessionPurpose_ = purpose;
     sessionPausedReason_.clear();
+    sessionResumeRequiresHuman_ = false;  // a fresh lease starts without a pending human checkpoint
     sessionTtlSeconds_ = ttlSeconds > 0 ? ttlSeconds : 300;
     sessionAcquiredTime_ = std::chrono::steady_clock::now();
     applySessionForwarding();
@@ -306,13 +307,24 @@ IpcSessionResult Application::ipcSessionAcquire(int ttlSeconds, const std::strin
 IpcSessionResult Application::ipcSessionRelease()
 {
     std::lock_guard<std::mutex> lock(sessionMutex_);
+    IpcSessionResult r;
+    if (sessionState_ == IpcSessionState::PausedForHuman && sessionResumeRequiresHuman_)
+    {
+        // Refuse: otherwise the agent could release a human-required pause and re-acquire to
+        // bypass the checkpoint (defeating a request-human or an operator take-back). Only the
+        // operator's hotkey lifts it; it also self-expires after kMaxPauseSeconds.
+        r.errorCode = "RELEASE_REQUIRES_HUMAN";
+        r.errorMessage = "cannot release a human-required pause; the operator hands back with Ctrl+Alt+P";
+        r.info = sessionInfoLocked();
+        return r;
+    }
     sessionState_ = IpcSessionState::Idle;
     sessionPurpose_.clear();
     sessionPausedReason_.clear();
+    sessionResumeRequiresHuman_ = false;
     applySessionForwarding();
     inputCaptureManager_.releaseAllInjected();  // fail-safe: drop any held keys/buttons
     logApp("[Session] released");
-    IpcSessionResult r;
     r.ok = true;
     r.info = sessionInfoLocked();
     return r;
@@ -380,12 +392,13 @@ IpcSessionResult Application::ipcRequestHuman(const std::string& reason)
     else
     {
         // Already paused (e.g. by an operator take-back or a prior request): surface the current
-        // ask by refreshing the reason + max-pause window, and mark it human-required. Do NOT
-        // re-run the AgentActive->Paused transition (that would falsely re-pause a just-resumed
-        // session on a racing re-invoke).
+        // ask and keep it human-required. Do NOT re-run the AgentActive->Paused transition (that
+        // would falsely re-pause a just-resumed session on a racing re-invoke), and do NOT touch
+        // sessionPausedTime_ — it is both the max-pause reference and the reference resumeLocked
+        // uses to credit the paused interval back to the TTL, so moving it would wrongly charge
+        // the human's deliberation time against the lease.
         sessionPausedReason_ = reason;
         sessionResumeRequiresHuman_ = true;
-        sessionPausedTime_ = std::chrono::steady_clock::now();
         logApp("[Session] request-human reason updated (" + reason + ")");
     }
     r.ok = true;
