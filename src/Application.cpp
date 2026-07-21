@@ -240,6 +240,7 @@ IpcSessionResult Application::ipcSessionAcquire(int ttlSeconds, const std::strin
     sessionTtlSeconds_ = ttlSeconds > 0 ? ttlSeconds : 300;
     sessionAcquiredTime_ = std::chrono::steady_clock::now();
     applySessionForwarding();
+    inputCaptureManager_.releaseAllInjected();  // start the handoff from a known-zero device state
     logApp("[Session] acquired (" + (purpose.empty() ? std::string("no purpose") : purpose) + ")");
     r.ok = true;
     r.info = sessionInfoLocked();
@@ -399,7 +400,13 @@ IpcInjectResult Application::ipcInjectMouse(const IpcMouseAction& a)
 
     // Execute atomically: buttons-down -> move -> wheel -> clicks -> buttons-up.
     for (const auto& b : a.down) inputCaptureManager_.injectMouseButton(bitOf(b), true);
-    if (a.hasMove) inputCaptureManager_.injectMouseMove(a.dx, a.dy);
+    if (a.hasMove)
+    {
+        // Bound the magnitude so an absurd value cannot spin the chunk loop for a very long time.
+        constexpr int kMaxMove = 20000;
+        inputCaptureManager_.injectMouseMove(std::clamp(a.dx, -kMaxMove, kMaxMove),
+                                             std::clamp(a.dy, -kMaxMove, kMaxMove));
+    }
     if (a.wheel != 0 || a.pan != 0)
         inputCaptureManager_.injectMouseWheel(clampToInt8(a.wheel), clampToInt8(a.pan));
     for (const auto& b : a.click)

@@ -25,6 +25,12 @@ namespace
     constexpr int kMouseDeltaMax = 127;
     constexpr int kMouseDeltaMin = -127;
 
+    // Pace between injected HID reports. The bridge currently keeps only one pending report
+    // per type, so a burst sent back-to-back over UART can collapse before USB drains it
+    // (only the first report survives). Spacing reports lets each reach the target. A proper
+    // firmware FIFO (design RV1) will let this shrink toward the poll interval.
+    constexpr DWORD kInjectReportDelayMs = 8;
+
     void logInput(const std::string& message)
     {
         std::ofstream("pckvm.log", std::ios::app) << message << '\n';
@@ -861,11 +867,21 @@ void InputCaptureManager::clearModifierState()
 {
     const bool hadButtons = leftButtonDown_ || rightButtonDown_ || middleButtonDown_ || xButton1Down_ || xButton2Down_;
 
+    // Clear the PHYSICAL hook flags either way.
     leftCtrl_ = rightCtrl_ = leftShift_ = rightShift_ = false;
     leftAlt_ = rightAlt_ = leftWin_ = rightWin_ = false;
     menuChordLatched_ = false;
     leftButtonDown_ = rightButtonDown_ = middleButtonDown_ = false;
     xButton1Down_ = xButton2Down_ = false;
+
+    // But do NOT publish a physical zero report while an automation session owns the device —
+    // that would clobber the agent's held injected keys/buttons on the target. The device keeps
+    // reflecting the injected state; physical flags are re-synced when forwarding resumes.
+    if (forwardingSuspended_.load(std::memory_order_acquire))
+    {
+        return;
+    }
+
     sendKeyboardReport();
 
     if (hadButtons)
@@ -1369,6 +1385,7 @@ bool InputCaptureManager::computeClipRect(RECT& rect) const
 void InputCaptureManager::injectMouseMove(int dx, int dy)
 {
     std::lock_guard<std::mutex> lock(injectMutex_);
+    if (!forwardingSuspended_.load(std::memory_order_acquire)) return;  // session ended; drop
     // Split into <=127 px chunks so large moves are not truncated (matches the physical path).
     do
     {
@@ -1382,12 +1399,14 @@ void InputCaptureManager::injectMouseMove(int dx, int dy)
             static_cast<std::uint8_t>(dy8),
             0, 0};
         streamer_.publishMouseReport(report);
+        Sleep(kInjectReportDelayMs);
     } while (dx != 0 || dy != 0);
 }
 
 void InputCaptureManager::injectMouseButton(std::uint8_t buttonBit, bool down)
 {
     std::lock_guard<std::mutex> lock(injectMutex_);
+    if (!forwardingSuspended_.load(std::memory_order_acquire)) return;  // session ended; drop
     if (down)
     {
         injectedButtons_ |= buttonBit;
@@ -1398,15 +1417,18 @@ void InputCaptureManager::injectMouseButton(std::uint8_t buttonBit, bool down)
     }
     std::array<std::uint8_t, 5> report{static_cast<std::uint8_t>(injectedButtons_ & 0x1F), 0, 0, 0, 0};
     streamer_.publishMouseReport(report);
+    Sleep(kInjectReportDelayMs);
 }
 
 void InputCaptureManager::injectMouseWheel(std::int8_t wheel, std::int8_t pan)
 {
     std::lock_guard<std::mutex> lock(injectMutex_);
+    if (!forwardingSuspended_.load(std::memory_order_acquire)) return;  // session ended; drop
     std::array<std::uint8_t, 5> report{
         static_cast<std::uint8_t>(injectedButtons_ & 0x1F), 0, 0,
         static_cast<std::uint8_t>(wheel), static_cast<std::uint8_t>(pan)};
     streamer_.publishMouseReport(report);
+    Sleep(kInjectReportDelayMs);
 }
 
 void InputCaptureManager::releaseInjectedMouse()
@@ -1426,6 +1448,7 @@ void InputCaptureManager::sendInjectedKeyboardLocked()
         report[2 + i] = injectedKeys_[i];
     }
     streamer_.publishKeyboardReport(report);
+    Sleep(kInjectReportDelayMs);
 }
 
 void InputCaptureManager::injectKeyUsage(std::uint8_t usage, bool down)
@@ -1435,6 +1458,7 @@ void InputCaptureManager::injectKeyUsage(std::uint8_t usage, bool down)
         return;
     }
     std::lock_guard<std::mutex> lock(injectMutex_);
+    if (!forwardingSuspended_.load(std::memory_order_acquire)) return;  // session ended; drop
     auto it = std::find(injectedKeys_.begin(), injectedKeys_.end(), usage);
     if (down)
     {
@@ -1453,6 +1477,7 @@ void InputCaptureManager::injectKeyUsage(std::uint8_t usage, bool down)
 void InputCaptureManager::injectModifier(std::uint8_t modBit, bool down)
 {
     std::lock_guard<std::mutex> lock(injectMutex_);
+    if (!forwardingSuspended_.load(std::memory_order_acquire)) return;  // session ended; drop
     if (down)
     {
         injectedModifiers_ |= modBit;
@@ -1467,6 +1492,7 @@ void InputCaptureManager::injectModifier(std::uint8_t modBit, bool down)
 void InputCaptureManager::injectKeyTap(std::uint8_t usage, std::uint8_t modifiers)
 {
     std::lock_guard<std::mutex> lock(injectMutex_);
+    if (!forwardingSuspended_.load(std::memory_order_acquire)) return;  // session ended; drop
     const std::uint8_t savedMods = injectedModifiers_;
     if (modifiers != 0)
     {
@@ -1699,7 +1725,8 @@ bool InputCaptureManager::charToKeystroke(char32_t cp, const std::string& layout
         case U'ö': usageOut=0x33; return true; case U'Ö': usageOut=0x33; modsOut=SH; return true;  // ö Ö
         case U'ä': usageOut=0x34; return true; case U'Ä': usageOut=0x34; modsOut=SH; return true;  // ä Ä
         case U'#': usageOut=0x32; return true; case U'\'': usageOut=0x32; modsOut=SH; return true;
-        case U'^': usageOut=0x35; return true; case U'°': usageOut=0x35; modsOut=SH; return true;       // ^ °
+        case U'°': usageOut=0x35; modsOut=SH; return true;  // degree. NB '^' is a DE dead key: leave it
+                                                            // unmapped rather than silently composing.
         case U',': usageOut=0x36; return true; case U';': usageOut=0x36; modsOut=SH; return true;
         case U'.': usageOut=0x37; return true; case U':': usageOut=0x37; modsOut=SH; return true;
         case U'-': usageOut=0x38; return true; case U'_': usageOut=0x38; modsOut=SH; return true;
@@ -1724,6 +1751,15 @@ void InputCaptureManager::injectType(const std::string& utf8, const std::string&
         else if ((c0 >> 4) == 0xE && i + 2 < utf8.size()) { cp = ((c0 & 0x0F) << 12) | (cont(1) << 6) | cont(2); len = 3; }
         else if ((c0 >> 3) == 0x1E && i + 3 < utf8.size()) { cp = ((c0 & 0x07) << 18) | (cont(1) << 12) | (cont(2) << 6) | cont(3); len = 4; }
 
+        if (cp == U'\r')  // ignore carriage return; not an un-typable character
+        {
+            i += len;
+            continue;
+        }
+        if (!forwardingSuspended_.load(std::memory_order_acquire))
+        {
+            break;  // session ended mid-type; stop
+        }
         std::uint8_t usage = 0, mods = 0;
         if (charToKeystroke(cp, layout, usage, mods) && usage != 0)
         {
