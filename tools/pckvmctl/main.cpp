@@ -296,8 +296,25 @@ int cmdHelp(const Args& a) {
         {"commands", json::array({
             json{{"name", ipc::kCmdList},     {"summary", "enumerate running pckvm instances in this session"}},
             json{{"name", ipc::kCmdGetState}, {"summary", "liveness + config snapshot of an instance"}},
-            json{{"name", ipc::kCmdGetImage}, {"summary", "write a screenshot to a file; returns its path + dims"}},
+            json{{"name", ipc::kCmdGetImage},
+                 {"summary", "write a screenshot to a file; returns path, image/target dims, scale"},
+                 {"usage", "get-image [--out PATH] [--format png|jpeg] [--max-edge N] [--full] [--region x,y,w,h]"}},
             json{{"name", ipc::kCmdPing},     {"summary", "check a server is reachable (no side effects)"}},
+            json{{"name", ipc::kCmdSession},
+                 {"summary", "hold/release the automation lease that gates injection"},
+                 {"usage", "session acquire|release|pause|resume|status [--ttl N] [--purpose STR] [--reason STR]"}},
+            json{{"name", ipc::kCmdInjectMouse},
+                 {"summary", "inject relative mouse motion, buttons, and wheel (needs a session)"},
+                 {"usage", "inject-mouse [--move dx,dy] [--down B] [--up B] [--click B [--double]] "
+                           "[--wheel N] [--pan N] [--release-all]   (B = left|right|middle|x1|x2)"}},
+            json{{"name", ipc::kCmdInjectKeyboard},
+                 {"summary", "inject keys, combos, and text (needs a session)"},
+                 {"usage", "inject-keyboard [--tap COMBO[,COMBO]] [--down K] [--up K] [--type TEXT] "
+                           "[--layout de|us] [--release-all]"},
+                 {"keyNames", "letters a-z, digits, f1-f24, enter esc tab space backspace delete "
+                              "home end pageup pagedown insert up down left right; modifiers "
+                              "ctrl shift alt win (l/r variants, altgr); combos like ctrl+alt+del; "
+                              "raw escape hatch usage:0xNN / mod:0xNN"}},
             json{{"name", ipc::kCmdHelp},     {"summary", "this help; 'help --json' for the machine manifest"}},
         })},
         {"globalFlags", json::array({
@@ -306,6 +323,9 @@ int cmdHelp(const Args& a) {
             "--human            plain-text output",
             "--timeout-ms <n>   response deadline (default 10000)",
         })},
+        {"workflow", "Closed loop: session acquire -> get-image -> decide -> inject-* -> "
+                     "get-image to verify -> ... -> session release. Injection needs remote "
+                     "control enabled in settings and an agent-active session."},
         {"notes", "stdout is always one JSON object. exit 0 ok / 1 command error / 2 connection or usage error."},
     };
     if (a.params.contains("json") || a.format != Format::Human) {
