@@ -11,19 +11,28 @@
 #include "AudioPlayback.hpp"
 #include "OverlayUI.hpp"
 #include "DeviceEnumeration.hpp"
+#include "IpcHost.hpp"
 
 #include <Windows.h>
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <mutex>
+#include <string>
 #include <vector>
 
-class Application {
+class IpcServer;
+
+class Application : public IpcHost {
 public:
     Application();
     ~Application();
 
     int run();
+
+    // IpcHost — thread-safe seams for the IPC server (docs RV6).
+    IpcStateSnapshot ipcSnapshotState() override;
+    bool ipcCopyLatestFrame(IpcFrame& out) override;
 
 private:
     friend class OverlayUI;
@@ -76,6 +85,8 @@ private:
     void setKeepAliveIntervalSeconds(unsigned int seconds);
     void processKeepAlive();
     void requestImmediateRender();
+    std::string resolveInstanceName() const;
+    void publishIpcSnapshot();
     void processPendingSourceDimensions();
     void selectBridgeDevice(const SerialPortInfo& info, bool autoSelect);
     bool classifyBridgeDevice(const SerialPortInfo& info, unsigned int* outBaud) const;
@@ -93,6 +104,7 @@ private:
     std::mutex frameMutex_;
     CpuFrame frames_[2];
     std::atomic<std::uint64_t> frameCounter_{0};
+    std::atomic<std::int64_t> lastFrameSteadyMs_{0};  // steady-clock ms of the latest frame
     std::uint64_t lastPresentedFrame_ = 0;
     int frontBufferIndex_ = 0;
     bool running_ = false;
@@ -122,4 +134,8 @@ private:
     RECT preFullscreenRect_{};
     DWORD preFullscreenStyle_ = 0;
     std::chrono::steady_clock::time_point lastKeepAliveTime_{std::chrono::steady_clock::now()};
+
+    std::unique_ptr<IpcServer> ipcServer_;
+    std::mutex ipcSnapshotMutex_;
+    IpcStateSnapshot ipcSnapshot_;
 };

@@ -1,5 +1,6 @@
 #include "Application.hpp"
 #include "DeviceEnumeration.hpp"
+#include "IpcServer.hpp"
 
 #ifndef MOD_NOREPEAT
 #define MOD_NOREPEAT 0x4000
@@ -12,6 +13,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
@@ -58,6 +60,11 @@ Application::Application() = default;
 Application::~Application()
 {
     running_ = false;
+    if (ipcServer_)
+    {
+        ipcServer_->stop();
+        ipcServer_.reset();
+    }
     inputCaptureManager_.setEnabled(false);
     microphoneCapture_.stop();
     audioPlayback_.stop();
@@ -66,6 +73,106 @@ Application::~Application()
     renderer_.shutdown();
     unregisterMenuHotkey();
     destroyWindow();
+}
+
+// -----------------------------------------------------------------------------
+// IPC host seams. These are the ONLY entry points the IPC server threads use to
+// read app state; everything is copied out under a lock so the server never
+// races the main/render threads (docs RV6).
+// -----------------------------------------------------------------------------
+
+std::string Application::resolveInstanceName() const
+{
+    if (!settings_.instanceName.empty())
+    {
+        return settings_.instanceName;
+    }
+    // Derive from the directory the exe lives in, e.g. "DRV CaptureKVMBridge" -> "DRV".
+    wchar_t buf[MAX_PATH];
+    const DWORD n = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
+    std::string dirName;
+    if (n > 0)
+    {
+        std::filesystem::path exePath(buf, buf + n);
+        dirName = exePath.parent_path().filename().string();
+    }
+    // First whitespace-delimited token, keeping only filesystem/pipe-safe chars.
+    std::string token;
+    for (char c : dirName)
+    {
+        if (std::isspace(static_cast<unsigned char>(c)))
+        {
+            if (!token.empty()) break;
+            continue;
+        }
+        if (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_')
+        {
+            token.push_back(c);
+        }
+    }
+    return token.empty() ? std::string("pckvm") : token;
+}
+
+void Application::publishIpcSnapshot()
+{
+    IpcStateSnapshot s;
+    s.instance = resolveInstanceName();
+    s.purpose = settings_.purpose;
+    s.targetLayout = settings_.targetLayout;
+
+    s.videoCapturing = running_;
+    s.videoDevice = directShowCapture_.currentDeviceFriendlyName();
+    s.videoWidth = currentSourceWidth_.load(std::memory_order_acquire);
+    s.videoHeight = currentSourceHeight_.load(std::memory_order_acquire);
+    const std::uint64_t frames = frameCounter_.load(std::memory_order_acquire);
+    s.hasFrame = frames > 0;
+    s.frameId = frames;
+    s.captureGeneration = 0;
+    const std::int64_t frameMs = lastFrameSteadyMs_.load(std::memory_order_acquire);
+    s.lastFrameTime = std::chrono::steady_clock::time_point(std::chrono::milliseconds(frameMs));
+
+    s.serialConnected = serialStreamer_.isConnected();
+    s.serialPort = settings_.inputTargetDevice;
+    s.serialBaud = settings_.serialBaudRate;
+
+    s.inputCaptureEnabled = settings_.inputCaptureEnabled;
+    s.relativeCaptureActive = inputCaptureManager_.relativeCaptureActive();
+    s.menuOpen = overlay_.isMenuVisible();
+
+    s.keepAliveEnabled = settings_.keepAliveEnabled;
+    s.keepAliveIntervalSeconds = settings_.keepAliveIntervalSeconds;
+    s.remoteControlEnabled = settings_.remoteControlEnabled;
+    s.bridgeAbsoluteMouse = settings_.bridgeAbsoluteMouse;
+
+    std::lock_guard<std::mutex> lock(ipcSnapshotMutex_);
+    ipcSnapshot_ = std::move(s);
+}
+
+IpcStateSnapshot Application::ipcSnapshotState()
+{
+    std::lock_guard<std::mutex> lock(ipcSnapshotMutex_);
+    return ipcSnapshot_;
+}
+
+bool Application::ipcCopyLatestFrame(IpcFrame& out)
+{
+    std::scoped_lock lock(frameMutex_);
+    if (frameCounter_.load(std::memory_order_acquire) == 0)
+    {
+        return false;
+    }
+    const CpuFrame& src = frames_[frontBufferIndex_];
+    if (src.data.empty() || src.width == 0 || src.height == 0)
+    {
+        return false;
+    }
+    out.width = src.width;
+    out.height = src.height;
+    out.stride = src.stride;
+    out.timestamp100ns = src.timestamp100ns;
+    out.frameId = frameCounter_.load(std::memory_order_acquire);
+    out.bgra = src.data;  // copy; encoding happens off the lock
+    return true;
 }
 
 int Application::run()
@@ -142,9 +249,32 @@ int Application::run()
     applyMicrophoneCaptureSetting();
     applyAudioPlaybackSetting();
 
+    {
+        DWORD sessionId = 0;
+        ProcessIdToSessionId(GetCurrentProcessId(), &sessionId);
+        const std::string instance = resolveInstanceName();
+        publishIpcSnapshot();  // seed a snapshot before the server can be queried
+        ipcServer_ = std::make_unique<IpcServer>(*this, instance, sessionId);
+        if (ipcServer_->start())
+        {
+            logApp("[App] IPC server listening on " + ipcServer_->pipePath());
+        }
+        else
+        {
+            logApp("[App] IPC server failed to start");
+            ipcServer_.reset();
+        }
+    }
+
     logApp("[App] Entering render loop");
     renderLoop();
     logApp("[App] Render loop exited");
+
+    if (ipcServer_)
+    {
+        ipcServer_->stop();
+        ipcServer_.reset();
+    }
 
     inputCaptureManager_.setEnabled(false);
     microphoneCapture_.stop();
@@ -441,6 +571,11 @@ void Application::destroyWindow()
 
 void Application::handleFrame(const DirectShowCapture::Frame& frame)
 {
+    lastFrameSteadyMs_.store(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count(),
+        std::memory_order_release);
     std::scoped_lock lock(frameMutex_);
 
     int backIndex = 1 - frontBufferIndex_;
@@ -1073,6 +1208,7 @@ void Application::renderFrame(bool forcePresent)
     // (Escape, close button, clicking outside) without needing explicit callbacks.
     inputCaptureManager_.setMenuOpen(overlay_.isMenuVisible());
     processKeepAlive();
+    publishIpcSnapshot();  // keep the IPC get-state view fresh
 
     const bool uploaded = uploadLatestFrame();
     const bool forced = forcePresent || forceRender_.exchange(false, std::memory_order_acq_rel);

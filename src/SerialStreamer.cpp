@@ -635,6 +635,7 @@ bool SerialStreamer::openDeviceLocked()
 
     portHandle_ = handle;
     currentPortName_ = portName;
+    connected_.store(true, std::memory_order_release);
 
     logSerial("[Serial] Connected to " + narrow(portName) + " with " + std::to_string(baudRate_) + " baud");
     return true;
@@ -649,6 +650,7 @@ void SerialStreamer::closeDeviceLocked()
         portHandle_ = INVALID_HANDLE_VALUE;
         logSerial("[Serial] Disconnected from serial bridge");
     }
+    connected_.store(false, std::memory_order_release);
     currentPortName_.clear();
 }
 

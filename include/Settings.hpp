@@ -36,6 +36,12 @@ struct AppSettings {
     VideoAspectMode videoAspectMode = VideoAspectMode::Maintain;
     bool keepAliveEnabled = false;
     unsigned int keepAliveIntervalSeconds = 60;
+    // Remote-control (pckvmctl) settings.
+    std::string instanceName;                 // empty = derive from the exe directory
+    std::string purpose;                      // human label surfaced in get-state
+    std::string targetLayout = "de";          // keyboard layout for --type mapping
+    bool remoteControlEnabled = false;        // gate for injection commands (later steps)
+    bool bridgeAbsoluteMouse = false;         // manually-configured absolute-mouse capability
     HotkeyConfig menuHotkey;
 };
 

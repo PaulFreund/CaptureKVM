@@ -19,6 +19,7 @@ add_executable(pckvm
     src/MicrophoneCapture.cpp
     src/AudioPlayback.cpp
     src/OverlayUI.cpp
+    src/IpcServer.cpp
     third_party/imgui/imgui.cpp
     third_party/imgui/imgui_draw.cpp
     third_party/imgui/imgui_tables.cpp
@@ -30,6 +31,7 @@ add_executable(pckvm
 target_include_directories(pckvm
     PRIVATE
         include
+        third_party
         third_party/imgui
         third_party/imgui/backends
 )
@@ -57,6 +59,8 @@ target_link_libraries(pckvm
         setupapi
         propsys
         mmdevapi
+        windowscodecs
+        advapi32
 )
 
 set_target_properties(pckvm PROPERTIES WIN32_EXECUTABLE TRUE)

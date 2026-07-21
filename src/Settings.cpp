@@ -429,6 +429,14 @@ AppSettings SettingsManager::load()
     if (settings.keepAliveIntervalSeconds == 0) {
         settings.keepAliveIntervalSeconds = 60;
     }
+    tryParseString(content, "instanceName", settings.instanceName);
+    tryParseString(content, "purpose", settings.purpose);
+    tryParseString(content, "targetLayout", settings.targetLayout);
+    if (settings.targetLayout.empty()) {
+        settings.targetLayout = "de";
+    }
+    tryParseBool(content, "remoteControlEnabled", settings.remoteControlEnabled);
+    tryParseBool(content, "bridgeAbsoluteMouse", settings.bridgeAbsoluteMouse);
     parseMenuHotkey(content, settings.menuHotkey);
 
     const bool legacyMenuHotkey =
@@ -488,6 +496,11 @@ void SettingsManager::save(const AppSettings& settings) const
     file << "  \"videoAspectMode\": " << static_cast<unsigned int>(settings.videoAspectMode) << ",\n";
     file << "  \"keepAliveEnabled\": " << (settings.keepAliveEnabled ? "true" : "false") << ",\n";
     file << "  \"keepAliveIntervalSeconds\": " << settings.keepAliveIntervalSeconds << ",\n";
+    file << "  \"instanceName\": \"" << escapeJson(settings.instanceName) << "\",\n";
+    file << "  \"purpose\": \"" << escapeJson(settings.purpose) << "\",\n";
+    file << "  \"targetLayout\": \"" << escapeJson(settings.targetLayout) << "\",\n";
+    file << "  \"remoteControlEnabled\": " << (settings.remoteControlEnabled ? "true" : "false") << ",\n";
+    file << "  \"bridgeAbsoluteMouse\": " << (settings.bridgeAbsoluteMouse ? "true" : "false") << ",\n";
     file << "  \"menuHotkey\": {\n";
     file << "    \"virtualKey\": \"VK_0x";
     file << std::uppercase << std::hex << std::setw(2) << std::setfill('0') << settings.menuHotkey.virtualKey;
