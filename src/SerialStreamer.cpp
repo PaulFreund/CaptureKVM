@@ -564,31 +564,12 @@ bool SerialStreamer::openDeviceLocked()
     if (handle == INVALID_HANDLE_VALUE)
     {
         logSerial("[Serial] Failed to open port '" + narrow(portName) + "' (error " + std::to_string(GetLastError()) + ")");
-        if (!preferredPortName_.empty())
-        {
-            const std::wstring fallback = findPortName();
-            if (!fallback.empty() && fallback != portName)
-            {
-                logSerial("[Serial] Falling back to auto-detected port '" + narrow(fallback) + "'");
-                portName = fallback;
-                std::wstring devicePathFallback = fallback;
-                if (devicePathFallback.rfind(L"\\.\\", 0) != 0)
-                {
-                    devicePathFallback = L"\\.\\" + devicePathFallback;
-                }
-                handle = CreateFileW(devicePathFallback.c_str(),
-                                    GENERIC_WRITE,
-                                    0,
-                                    nullptr,
-                                    OPEN_EXISTING,
-                                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH,
-                                    nullptr);
-            }
-        }
-        if (handle == INVALID_HANDLE_VALUE)
-        {
-            return false;
-        }
+        // Deliberately no auto-detect fallback: if the port is pinned (preferredPortName_)
+        // we must retry that same port, never silently jump to a different bridge — that
+        // could drive the wrong (possibly sensitive) target and would defeat using a dead
+        // port as a safe no-op. When the name was auto-detected (no pin), retrying re-runs
+        // findPortName on the next pass anyway.
+        return false;
     }
 
     SetupComm(handle, 4096, 4096);

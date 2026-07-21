@@ -1060,7 +1060,10 @@ void Application::renderLoop()
 void Application::loadPersistentSettings()
 {
     settings_ = settingsManager_.load();
-    settings_.inputTargetDevice.clear();
+    // Honor the saved bridge port (inputTargetDevice). Clearing it here forced serial
+    // auto-detection, which grabs the *first* matching bridge — wrong when several bridges
+    // are attached: a pckvmctl instance must stay pinned to its own COM port (and a dead
+    // port like COM99 must stay a deliberate no-op, not silently resolve to a real bridge).
     if (settings_.menuHotkey.virtualKey == 0)
     {
         settings_.menuHotkey = SettingsManager::defaultMenuHotkey();
