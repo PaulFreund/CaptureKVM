@@ -83,17 +83,15 @@ struct Args {
 // Turn "--foo bar" / "--foo" / "--foo=bar" into params["foo"] = "bar" | true.
 Args parseArgs(int argc, char** argv) {
     Args a;
-    if (argc < 2) {
-        a.usageError = true;
-        a.usageMessage = "no command given";
-        return a;
-    }
-    a.command = argv[1];
-
-    for (int i = 2; i < argc; ++i) {
+    // The command is the first non-flag argument, wherever it sits — so both
+    // `pckvmctl get-state --instance X` and `pckvmctl --instance X get-state` work. Value-taking
+    // flags like --instance consume their value, so they never swallow the command.
+    bool haveCommand = false;
+    for (int i = 1; i < argc; ++i) {
         std::string tok = argv[i];
         if (tok.rfind("--", 0) != 0) {
-            a.positional.push_back(tok);
+            if (!haveCommand) { a.command = tok; haveCommand = true; }
+            else { a.positional.push_back(tok); }
             continue;
         }
         std::string key = tok.substr(2);
@@ -121,6 +119,10 @@ Args parseArgs(int argc, char** argv) {
             // Everything else is a request parameter for the server.
             a.params[key] = hasValue ? json(value) : json(true);
         }
+    }
+    if (!haveCommand) {
+        a.usageError = true;
+        a.usageMessage = "no command given";
     }
     return a;
 }
