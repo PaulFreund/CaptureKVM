@@ -19,6 +19,8 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -290,9 +292,9 @@ int cmdList(const Args& a) {
     return emit(json{{"ok", true}, {"result", result}}, a.format, 0);
 }
 
-int cmdHelp(const Args& a) {
-    // A compact, machine-readable manifest is the primary requirement: one call
-    // teaches the whole tool. (Fuller schemas land as commands are implemented.)
+// The manifest is the single source of truth for what the tool accepts: the help output and
+// the flag validator both read it, so they cannot drift apart.
+json buildManifest() {
     json manifest = {
         {"protocolVersion", ipc::kProtocolVersion},
         {"commands", json::array({
@@ -303,14 +305,20 @@ int cmdHelp(const Args& a) {
                  {"usage", "get-image [--out PATH] [--format png|jpeg] [--max-edge N] [--full] [--region x,y,w,h]"}},
             json{{"name", ipc::kCmdGetText},
                  {"summary", "OCR the screen (or a region) to text with per-line bounding boxes"},
-                 {"usage", "get-text [--region x,y,w,h] [--lang en|de] [--scale N]"},
+                 {"usage", "get-text [--region x,y,w,h] [--lang en|de] [--scale N] [--expect TEXT]"},
                  {"note", "line boxes (x,y,w,h) are in native target pixels, so they double as click "
                           "targets; small regions are auto-upscaled so OCR engages (override with "
-                          "--scale N); OCR language packs must be installed on the host"}},
+                          "--scale N); OCR language packs must be installed on the host. --expect TEXT "
+                          "adds result.matched (true|false, normalized case/space-tolerant substring test) "
+                          "so a post-type verify is one boolean instead of an OCR read"}},
             json{{"name", ipc::kCmdPing},     {"summary", "check a server is reachable (no side effects)"}},
             json{{"name", ipc::kCmdSession},
                  {"summary", "hold/release the automation lease that gates injection"},
-                 {"usage", "session acquire|release|pause|resume|status [--ttl N] [--purpose STR] [--reason STR]"}},
+                 {"usage", "session acquire|release|pause|resume|status [--ttl N] [--purpose STR] [--reason STR]"},
+                 {"note", "acquire returns result.token, the session-owner token. Capture it and pass it as "
+                          "--token on every inject-mouse/inject-keyboard; injects without it are refused "
+                          "(NOT_LEASE_OWNER). Keep it in the driving context only — never hand it to a read-only "
+                          "helper such as a perception subagent."}},
             json{{"name", ipc::kCmdRequestHuman},
                  {"summary", "hand control to the operator for a step you must not do (password, 2FA, consent)"},
                  {"usage", "request-human --reason STR [--wait-seconds N]"},
@@ -352,14 +360,106 @@ int cmdHelp(const Args& a) {
             "--human            plain-text output",
             "--timeout-ms <n>   response deadline (default 10000)",
         })},
-        {"workflow", "Closed loop: session acquire -> get-image/get-text -> decide -> inject-* -> "
-                     "get-text (exact text) or get-image to verify -> ... -> session release. Injection "
-                     "needs remote control enabled in settings and an agent-active session. For steps you "
-                     "must not do (passwords, 2FA, consent) call request-human. The operator can seize or "
-                     "hand back control at any time with Ctrl+Alt+N; while paused, injection is refused, so "
-                     "check session status if an inject returns NO_ACTIVE_SESSION."},
+        {"workflow", "Closed loop: session acquire (keep result.token) -> get-image/get-text -> decide -> "
+                     "inject-* --token <that token> -> get-text (exact text) or get-image to verify -> ... -> "
+                     "session release. Injection needs remote control enabled in settings, an agent-active "
+                     "session, and the matching --token. For steps you must not do (passwords, 2FA, consent) "
+                     "call request-human. The operator can seize or hand back control at any time with "
+                     "Ctrl+Alt+N; while paused, injection is refused, so check session status if an inject "
+                     "returns NO_ACTIVE_SESSION."},
         {"notes", "stdout is always one JSON object. exit 0 ok / 1 command error / 2 connection or usage error."},
     };
+    return manifest;
+}
+
+// Flags each command accepts, mirroring the server's param reads. Unknown flags used to be
+// forwarded silently and ignored — `--key`/`--combo` returned {"injected":"keyboard"} while doing
+// nothing, and the *next* --type then landed wherever focus happened to be (it typed a URL into
+// Finder once, and sent a stray message on a production box). Silent success is the worst failure
+// mode for a tool that drives a real machine, so unknown flags are now a hard error.
+const std::map<std::string, std::set<std::string>>& commandFlags() {
+    static const std::map<std::string, std::set<std::string>> table = {
+        {ipc::kCmdList,           {}},
+        {ipc::kCmdPing,           {}},
+        {ipc::kCmdGetState,       {}},
+        {ipc::kCmdHelp,           {"json"}},
+        {ipc::kCmdGetImage,       {"out", "format", "max-edge", "full", "region"}},
+        {ipc::kCmdGetText,        {"region", "lang", "scale", "expect"}},
+        {ipc::kCmdSession,        {"ttl", "purpose", "reason"}},
+        {ipc::kCmdRequestHuman,   {"reason", "wait-seconds"}},
+        {ipc::kCmdInjectMouse,    {"token", "move", "move-to", "down", "up", "click", "double",
+                                   "wheel", "pan", "release-all",
+                                   "expect-text", "expect-region", "lang"}},
+        {ipc::kCmdInjectKeyboard, {"token", "tap", "down", "up", "type", "layout", "release-all",
+                                   "expect-text", "expect-region", "lang"}},
+    };
+    return table;
+}
+
+// Common wrong guesses -> the flag that actually exists. These are the ones that cost real
+// driving time before the silent no-op was diagnosed.
+std::string flagSuggestion(const std::string& command, const std::string& flag) {
+    static const std::map<std::string, std::string> keyboardAliases = {
+        {"key", "tap"},   {"keys", "tap"},   {"combo", "tap"}, {"combos", "tap"},
+        {"press", "tap"}, {"hotkey", "tap"}, {"text", "type"}, {"string", "type"},
+    };
+    static const std::map<std::string, std::string> mouseAliases = {
+        {"button", "click"}, {"scroll", "wheel"}, {"moveto", "move"}, {"move-to", "move"},
+    };
+    const auto& aliases = (command == ipc::kCmdInjectKeyboard) ? keyboardAliases : mouseAliases;
+    if (auto it = aliases.find(flag); it != aliases.end()) return it->second;
+    return {};
+}
+
+// Reject unknown flags before anything is sent. Returns true if the command line is clean.
+bool validateFlags(const Args& a, json& errorOut) {
+    const auto it = commandFlags().find(a.command);
+    if (it == commandFlags().end()) return true;  // unknown command: let the server say so
+    const auto& allowed = it->second;
+    for (const auto& [flag, value] : a.params.items()) {
+        if (allowed.count(flag) != 0) continue;
+        std::string hint;
+        if (const std::string better = flagSuggestion(a.command, flag); !better.empty()) {
+            hint = "did you mean --" + better + "?";
+        } else {
+            hint = "valid flags for " + a.command + ":";
+            for (const auto& f : allowed) hint += " --" + f;
+            if (allowed.empty()) hint += " (none)";
+        }
+        hint += "   see: pckvmctl " + a.command + " --help";
+        errorOut = makeError(ipc::kErrBadRequest,
+                             "unknown flag --" + flag + " for '" + a.command + "'", hint);
+        return false;
+    }
+    return true;
+}
+
+// Per-subcommand help. Handled before instance discovery and before the lease check, so
+// `<sub> --help` works with no instance running and no session held — previously it failed with
+// INSTANCE_REQUIRED / NOT_LEASE_OWNER, which is exactly why the real flag list went undiscovered.
+int cmdHelpFor(const Args& a) {
+    const json manifest = buildManifest();
+    for (const auto& c : manifest["commands"]) {
+        if (c.value("name", std::string()) != a.command) continue;
+        if (a.format != Format::Human) {
+            return emit(json{{"ok", true}, {"result", c}}, a.format, 0);
+        }
+        std::string text = a.command + " — " + c.value("summary", std::string()) + "\n";
+        if (c.contains("usage")) text += "\nUsage:\n  pckvmctl " + c.value("usage", std::string()) + "\n";
+        if (c.contains("keyNames")) text += "\nKey names:\n  " + c.value("keyNames", std::string()) + "\n";
+        if (c.contains("note")) text += "\nNotes:\n  " + c.value("note", std::string()) + "\n";
+        text += "\nGlobal flags:\n";
+        for (const auto& f : manifest["globalFlags"]) text += "  " + f.get<std::string>() + "\n";
+        std::fputs(text.c_str(), stdout);
+        return 0;
+    }
+    return emit(makeError(ipc::kErrBadRequest, "unknown command '" + a.command + "'",
+                          "try: pckvmctl help"),
+                a.format, 2);
+}
+
+int cmdHelp(const Args& a) {
+    json manifest = buildManifest();
     if (a.params.contains("json") || a.format != Format::Human) {
         return emit(json{{"ok", true}, {"result", manifest}}, a.format, 0);
     }
@@ -531,6 +631,11 @@ int main() {
                               "try: pckvmctl help"),
                     a.format, 2);
     }
+    // `--help` on any subcommand prints that command's usage and exits, before instance discovery
+    // or any lease check — so it works with nothing running and no session held.
+    if (a.params.contains("help") && a.command != ipc::kCmdHelp) return cmdHelpFor(a);
+    // Refuse unknown flags rather than forwarding them to be silently ignored.
+    if (json flagError; !validateFlags(a, flagError)) return emit(flagError, a.format, 2);
     if (a.command == ipc::kCmdList) return cmdList(a);
     if (a.command == ipc::kCmdHelp) return cmdHelp(a);
     if (a.command == ipc::kCmdRequestHuman) return cmdRequestHuman(a);
