@@ -78,6 +78,7 @@ public:
     // These maintain their own injected HID state, independent of the physical hook state,
     // and publish boot-format reports. Safe to call from the IPC threads.
     void injectMouseMove(int dx, int dy);                       // relative, split into <=127 chunks
+    void injectMouseMoveAbsolute(int targetX, int targetY);     // absolute, one report to a native pixel
     void injectMouseButton(std::uint8_t buttonBit, bool down);  // update injected buttons + send
     void injectMouseWheel(std::int8_t wheel, std::int8_t pan);
     void releaseInjectedMouse();                                // release all injected buttons

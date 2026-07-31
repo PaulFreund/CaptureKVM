@@ -87,6 +87,10 @@ struct IpcSessionResult {
 struct IpcMouseAction {
     bool hasMove = false;
     int dx = 0, dy = 0;
+    // Absolute positioning to a target-native pixel (from a get-text box / get-image). Needs an
+    // absolute-capable bridge; refused (loudly) on a relative-only instance like SINA.
+    bool hasMoveTo = false;
+    int absX = 0, absY = 0;
     std::vector<std::string> down;   // buttons to press and hold
     std::vector<std::string> up;     // buttons to release
     std::vector<std::string> click;  // buttons to press+release

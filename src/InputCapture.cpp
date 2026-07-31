@@ -1563,6 +1563,31 @@ void InputCaptureManager::injectMouseMove(int dx, int dy)
     } while (dx != 0 || dy != 0);
 }
 
+void InputCaptureManager::injectMouseMoveAbsolute(int targetX, int targetY)
+{
+    std::lock_guard<std::mutex> lock(injectMutex_);
+    if (!forwardingSuspended_.load(std::memory_order_acquire)) return;  // session ended; drop
+    // The agent supplies a target-native pixel (a get-text box or get-image coordinate). One report
+    // places the pointer there exactly — no corner-slam, no relative accumulation, no per-chunk
+    // pacing. Normalise to the 0..32767 HID logical range the absolute descriptor uses; the math
+    // mirrors sendAbsoluteMouseState (the physical-capture path) so both agree.
+    const int targetW = std::max(targetWidth_.load(std::memory_order_acquire), 1);
+    const int targetH = std::max(targetHeight_.load(std::memory_order_acquire), 1);
+    const long cx = std::clamp<long>(targetX, 0, targetW - 1);
+    const long cy = std::clamp<long>(targetY, 0, targetH - 1);
+    constexpr std::uint16_t kAbsoluteMax = 32767;
+    const double normX = (targetW > 1) ? static_cast<double>(cx) / (targetW - 1) : 0.0;
+    const double normY = (targetH > 1) ? static_cast<double>(cy) / (targetH - 1) : 0.0;
+    const auto absX = static_cast<std::uint16_t>(std::lround(normX * kAbsoluteMax));
+    const auto absY = static_cast<std::uint16_t>(std::lround(normY * kAbsoluteMax));
+    std::array<std::uint8_t, 7> report{
+        static_cast<std::uint8_t>(injectedButtons_ & 0x1F),
+        static_cast<std::uint8_t>((absX >> 8) & 0xFF), static_cast<std::uint8_t>(absX & 0xFF),
+        static_cast<std::uint8_t>((absY >> 8) & 0xFF), static_cast<std::uint8_t>(absY & 0xFF),
+        0, 0};
+    streamer_.publishMouseAbsoluteReport(report);
+}
+
 void InputCaptureManager::injectMouseButton(std::uint8_t buttonBit, bool down)
 {
     std::lock_guard<std::mutex> lock(injectMutex_);

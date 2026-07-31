@@ -927,6 +927,19 @@ std::string IpcServer::dispatch(const std::string& rawRequest) {
             ma.dx = dx;
             ma.dy = dy;
         }
+        std::string moveTo = paramStr(params, "move-to");
+        if (!moveTo.empty()) {
+            int x = 0, y = 0;
+            if (sscanf_s(moveTo.c_str(), "%d,%d", &x, &y) != 2) {
+                return fail(ipc::kErrBadRequest, "--move-to must be 'x,y' (target-native pixels)");
+            }
+            if (x < 0 || y < 0) {
+                return fail(ipc::kErrBadRequest, "--move-to coordinates must be >= 0");
+            }
+            ma.hasMoveTo = true;
+            ma.absX = x;
+            ma.absY = y;
+        }
         ma.down = splitCsv(paramStr(params, "down"));
         ma.up = splitCsv(paramStr(params, "up"));
         ma.click = splitCsv(paramStr(params, "click"));

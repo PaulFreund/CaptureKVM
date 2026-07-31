@@ -638,6 +638,17 @@ IpcInjectResult Application::ipcInjectMouse(const IpcMouseAction& a)
         }
     }
 
+    // Absolute positioning needs a bridge whose firmware enumerates the absolute HID interface.
+    // Fail loudly on a relative-only instance (e.g. SINA) rather than silently sending reports the
+    // bridge will misparse — the caller learns to use --move dx,dy instead.
+    if (a.hasMoveTo && !settings_.bridgeAbsoluteMouse)
+    {
+        r.errorCode = "BAD_REQUEST";
+        r.errorMessage = "--move-to needs an absolute-capable bridge; this instance is relative-only "
+                         "(bridgeAbsoluteMouse is false). Use --move dx,dy.";
+        return r;
+    }
+
     if (a.releaseAll)
     {
         inputCaptureManager_.releaseInjectedMouse();
@@ -669,6 +680,8 @@ IpcInjectResult Application::ipcInjectMouse(const IpcMouseAction& a)
         inputCaptureManager_.injectMouseMove(std::clamp(a.dx, -kMaxMove, kMaxMove),
                                              std::clamp(a.dy, -kMaxMove, kMaxMove));
     }
+    if (a.hasMoveTo)
+        inputCaptureManager_.injectMouseMoveAbsolute(a.absX, a.absY);
     if (a.wheel != 0 || a.pan != 0)
         inputCaptureManager_.injectMouseWheel(clampToInt8(a.wheel), clampToInt8(a.pan));
     for (const auto& b : a.click)
