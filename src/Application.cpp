@@ -294,6 +294,19 @@ void Application::toggleSessionPauseFromHost()
     }
 }
 
+// Take-back broadcast from another pckvm instance (see takebackBroadcastMessage): some instance saw
+// the hotkey, decided the operator wasn't on its screen, and told everyone to hand control back.
+// Pause-only on purpose — a keypress aimed at one screen must never resume a session on another,
+// so this can only ever move control toward the operator.
+void Application::pauseSessionFromHost()
+{
+    std::lock_guard<std::mutex> lock(sessionMutex_);
+    if (sessionState_ == IpcSessionState::AgentActive)
+    {
+        pauseForHumanLocked("operator took control", /*requiresHuman=*/true, /*byOperator=*/true);
+    }
+}
+
 std::string Application::pauseHotkeyLabel() const
 {
     // settings_ is only mutated on the UI thread (startup + overlay), same thread as the banner.
@@ -375,7 +388,7 @@ IpcSessionResult Application::ipcSessionRelease()
         // bypass the checkpoint (defeating a request-human or an operator take-back). Only the
         // operator's hotkey lifts it; it also self-expires after kMaxPauseSeconds.
         r.errorCode = "RELEASE_REQUIRES_HUMAN";
-        r.errorMessage = "cannot release a human-required pause; the operator hands back with Ctrl+Alt+P";
+        r.errorMessage = "cannot release a human-required pause; the operator hands back with " + pauseHotkeyLabel();
         r.info = sessionInfoLocked();
         return r;
     }
@@ -426,7 +439,7 @@ IpcSessionResult Application::ipcSessionResume()
         // A request-human or operator take-back can only be lifted by the operator's hotkey, so
         // an agent cannot un-pause its own human checkpoint over IPC.
         r.errorCode = "RESUME_REQUIRES_HUMAN";
-        r.errorMessage = "this pause can only be lifted by the operator (Ctrl+Alt+P)";
+        r.errorMessage = "this pause can only be lifted by the operator (" + pauseHotkeyLabel() + ")";
         r.info = sessionInfoLocked();
         return r;
     }
@@ -967,6 +980,15 @@ LRESULT CALLBACK Application::windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
     if (!self)
     {
         return DefWindowProc(hwnd, msg, wParam, lParam);
+    }
+
+    // Cross-instance take-back. RegisterWindowMessage ids are resolved at runtime, so this can't be
+    // a switch case and has to be tested before the switch.
+    if (msg == takebackBroadcastMessage())
+    {
+        self->pauseSessionFromHost();
+        self->requestImmediateRender();  // update the banner right away
+        return 0;
     }
 
     if (self->overlay_.processEvent(hwnd, msg, wParam, lParam))

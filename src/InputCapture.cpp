@@ -380,6 +380,9 @@ LRESULT CALLBACK InputCaptureManager::keyboardProc(int code, WPARAM wParam, LPAR
 
     if (self && self->enabled_.load(std::memory_order_acquire))
     {
+        // Keep the take-back's modifier view current from the raw hook events, before the capture
+        // can consume Ctrl/Alt (which would hide them from GetAsyncKeyState).
+        self->trackPauseModifiers(wParam, *data);
         // Operator take-back / resume hotkey is checked first — before the cursor-bounds gate
         // and before forwarding suspension — so the operator can always reclaim (or hand back)
         // control while the agent holds the session, regardless of where the cursor is.
@@ -464,6 +467,66 @@ LRESULT CALLBACK InputCaptureManager::mouseProc(int code, WPARAM wParam, LPARAM 
     return CallNextHookEx(nullptr, code, wParam, lParam);
 }
 
+void InputCaptureManager::trackPauseModifiers(WPARAM wParam, const KBDLLHOOKSTRUCT& data)
+{
+    if ((data.flags & LLKHF_INJECTED) != 0) return;  // only the operator's physical keys, not our injects
+    const bool down = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
+    const bool up = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
+    if (!down && !up) return;
+    switch (data.vkCode)
+    {
+        case VK_LCONTROL: case VK_RCONTROL: case VK_CONTROL:
+            pauseModCtrl_.store(down, std::memory_order_release); break;
+        case VK_LMENU: case VK_RMENU: case VK_MENU:
+            pauseModAlt_.store(down, std::memory_order_release); break;
+        case VK_LSHIFT: case VK_RSHIFT: case VK_SHIFT:
+            pauseModShift_.store(down, std::memory_order_release); break;
+        case VK_LWIN: case VK_RWIN:
+            pauseModWin_.store(down, std::memory_order_release); break;
+        default: break;
+    }
+}
+
+UINT takebackBroadcastMessage()
+{
+    // Registered once per process; the OS hands every process the same id for a given name, which
+    // is what makes a PostMessage(HWND_BROADCAST, ...) reach the other pckvm instances.
+    static const UINT message = RegisterWindowMessageW(L"pckvm.takeback.pauseAll");
+    return message;
+}
+
+bool InputCaptureManager::isOperatorsInstance() const
+{
+    const HWND mine = targetWindow_.load(std::memory_order_acquire);
+    if (mine != nullptr)
+    {
+        const HWND foreground = GetForegroundWindow();
+        // Compare the owner root too, so our own menu/dialog being focused still counts as us.
+        if (foreground == mine ||
+            (foreground != nullptr && GetAncestor(foreground, GA_ROOTOWNER) == mine))
+        {
+            return true;
+        }
+    }
+    // Foreground is not the only signal: while an agent drives, the operator often watches without
+    // having clicked the window, so their input never focused it. A cursor resting over our video
+    // says "this is the screen I'm on" just as well.
+    POINT cursor{};
+    if (GetCursorPos(&cursor))
+    {
+        RECT bounds{};
+        if (getVideoBounds(bounds) && PtInRect(&bounds, cursor) != FALSE)
+        {
+            return true;
+        }
+        if (getCaptureBounds(bounds) && PtInRect(&bounds, cursor) != FALSE)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool InputCaptureManager::checkPauseHotkey(WPARAM wParam, const KBDLLHOOKSTRUCT& data)
 {
     if (static_cast<UINT>(data.vkCode) != pauseHotkeyVk_.load(std::memory_order_acquire))
@@ -489,13 +552,19 @@ bool InputCaptureManager::checkPauseHotkey(WPARAM wParam, const KBDLLHOOKSTRUCT&
     {
         return true;  // OS auto-repeat while held: consume but do not toggle again
     }
-    // Read the modifiers live (we don't track them while forwarding is suspended). This is an
-    // EMERGENCY reclaim, so require the configured modifiers to be HELD but tolerate extra ones —
-    // a stray Shift or Win key must never block the operator from reclaiming control.
-    const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-    const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
-    const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-    const bool win = ((GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) != 0;
+    // A modifier is HELD if EITHER the hook-tracked state OR the live hardware poll says so — each
+    // covers the other's blind spot. The tracker (trackPauseModifiers) catches modifiers the capture
+    // consumed while the cursor is over the video, where GetAsyncKeyState reads not-pressed. And
+    // GetAsyncKeyState catches modifiers the hook never observed: keys directed at a higher-integrity
+    // (elevated/UIPI) window, injected/Sticky-Keys/assistive-tech modifiers, a modifier held from
+    // before the hook installed, and it reports either L/R side of the generic VK. Neither source
+    // false-positives on a truly-unheld key (GetAsyncKeyState reads live hardware; the tracker is
+    // cleared at hook install). This is an EMERGENCY reclaim, so require the configured modifiers HELD
+    // but tolerate extra ones — a stray Shift or Win must never block the operator from reclaiming.
+    const bool ctrl = pauseModCtrl_.load(std::memory_order_acquire) || ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0);
+    const bool shift = pauseModShift_.load(std::memory_order_acquire) || ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);
+    const bool alt = pauseModAlt_.load(std::memory_order_acquire) || ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
+    const bool win = pauseModWin_.load(std::memory_order_acquire) || (((GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) != 0);
     if ((pauseReqCtrl_.load(std::memory_order_acquire) && !ctrl) ||
         (pauseReqShift_.load(std::memory_order_acquire) && !shift) ||
         (pauseReqAlt_.load(std::memory_order_acquire) && !alt) ||
@@ -504,9 +573,27 @@ bool InputCaptureManager::checkPauseHotkey(WPARAM wParam, const KBDLLHOOKSTRUCT&
         return false;
     }
     pauseHotkeyLatched_ = true;  // fire exactly once per physical press
-    if (HWND target = targetWindow_.load(std::memory_order_acquire))
+    // Route by ownership, not by hook order. Every instance hooks globally and sees this press, and
+    // whoever handles it consumes the event so the others never do — so without this the reclaim
+    // lands on whichever pckvm happened to install its hook first, not the screen the operator is
+    // on. (Observed live: pressing it on SINA paused the Mac and left production driving.)
+    //   - this is the operator's screen -> handle it here, toggling (so they can also hand back)
+    //   - it isn't -> broadcast a PAUSE to every instance, including us
+    // The broadcast makes the intended target pause regardless of hook order; the worst case is an
+    // extra instance pausing too, which is the safe direction for an emergency reclaim. It also
+    // keeps the single-instance guarantee intact: an operator working in some other app entirely
+    // still reclaims, because the broadcast comes back to us. Resume stays local by design — only
+    // the instance the operator is looking at can hand control back.
+    if (isOperatorsInstance())
     {
-        PostMessage(target, WM_INPUT_CAPTURE_TOGGLE_PAUSE, 0, 0);
+        if (HWND target = targetWindow_.load(std::memory_order_acquire))
+        {
+            PostMessage(target, WM_INPUT_CAPTURE_TOGGLE_PAUSE, 0, 0);
+        }
+    }
+    else
+    {
+        PostMessage(HWND_BROADCAST, takebackBroadcastMessage(), 0, 0);
     }
     return true;
 }
@@ -911,6 +998,13 @@ void InputCaptureManager::resetKeyboardState()
     leftAlt_ = rightAlt_ = leftWin_ = rightWin_ = false;
     menuChordLatched_ = false;
     pauseHotkeyLatched_ = false;
+    // Clear the take-back modifier tracker on hook (re)install/remove so a disable/enable cycle can't
+    // strand a stale held-state (a false-positive source). The GetAsyncKeyState OR-fallback in
+    // checkPauseHotkey covers live modifier state until the hook re-observes the operator's keys.
+    pauseModCtrl_.store(false, std::memory_order_release);
+    pauseModAlt_.store(false, std::memory_order_release);
+    pauseModShift_.store(false, std::memory_order_release);
+    pauseModWin_.store(false, std::memory_order_release);
     skipNextRelativeEvent_ = false;
     leftButtonDown_ = rightButtonDown_ = middleButtonDown_ = false;
     xButton1Down_ = xButton2Down_ = false;

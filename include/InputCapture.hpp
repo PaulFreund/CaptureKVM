@@ -16,6 +16,15 @@ constexpr UINT WM_INPUT_CAPTURE_TOGGLE_FULLSCREEN = WM_APP + 0x203;
 // agent-active and paused-for-human. Posted from the keyboard hook, handled on the UI thread.
 constexpr UINT WM_INPUT_CAPTURE_TOGGLE_PAUSE = WM_APP + 0x204;
 
+// Cross-instance take-back broadcast. Every pckvm instance installs a GLOBAL low-level keyboard
+// hook, so with two targets running they all see the take-back press and the first hook in the
+// chain consumes it — which would pause whichever instance happened to hook first rather than the
+// one the operator meant. When an instance decides the press wasn't for it, it posts this to
+// HWND_BROADCAST instead. RegisterWindowMessage hands every process the same runtime id, so all
+// instances receive it. Deliberately PAUSE-ONLY: a broadcast can only move control toward the
+// operator, never hand it back, so a press meant for one screen can never resume another.
+UINT takebackBroadcastMessage();
+
 class SerialStreamer;
 
 class InputCaptureManager {
@@ -96,6 +105,14 @@ private:
     // take-back hotkey while a session is active — so keyboardProc consumes it. Checked before
     // the forwarding gate, so it works even while the agent holds the target.
     bool checkPauseHotkey(WPARAM wParam, const KBDLLHOOKSTRUCT& data);
+    // Track the operator's physical modifier keys straight from the hook (before the capture can
+    // consume them), so the take-back never depends on GetAsyncKeyState — which goes blind to
+    // modifiers the capture swallows while the cursor is over the video.
+    void trackPauseModifiers(WPARAM wParam, const KBDLLHOOKSTRUCT& data);
+    // True when this instance is the screen the operator is actually on — our window is foreground,
+    // or the cursor sits over our captured video. Used to route the take-back to the right instance
+    // when several are running; a false answer is not "ignore the press" but "broadcast it".
+    [[nodiscard]] bool isOperatorsInstance() const;
     static bool shouldConsumeKeyboard(const KBDLLHOOKSTRUCT& data);
     static bool shouldBlockMouse(const MSLLHOOKSTRUCT& data, WPARAM wParam);
 
@@ -142,6 +159,12 @@ private:
     std::atomic<bool> pauseReqShift_{false};
     std::atomic<bool> pauseReqAlt_{true};
     std::atomic<bool> pauseReqWin_{false};
+    // Physical modifier state for the take-back, tracked from the hook's own key events (see
+    // trackPauseModifiers) — reliable regardless of cursor position, unlike GetAsyncKeyState.
+    std::atomic<bool> pauseModCtrl_{false};
+    std::atomic<bool> pauseModShift_{false};
+    std::atomic<bool> pauseModAlt_{false};
+    std::atomic<bool> pauseModWin_{false};
     HHOOK keyboardHook_ = nullptr;
     HHOOK mouseHook_ = nullptr;
     POINT lastMousePoint_{};

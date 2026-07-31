@@ -164,6 +164,8 @@ private:
     void pauseForHumanLocked(const std::string& reason, bool requiresHuman, bool byOperator = false);
     void resumeLocked();                                  // PausedForHuman -> AgentActive (lock held)
     void toggleSessionPauseFromHost();  // operator take-back/hand-back hotkey (UI thread)
+    // Pause-only counterpart, driven by the cross-instance take-back broadcast. Never resumes.
+    void pauseSessionFromHost();
     IpcSessionInfo sessionInfoLocked() const;  // build info while holding sessionMutex_
     std::mutex sessionMutex_;
     IpcSessionState sessionState_ = IpcSessionState::Idle;
