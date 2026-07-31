@@ -47,6 +47,15 @@ struct AppSettings {
     // drop this toward 0. Per-instance so a mixed fleet (some bridges flashed, some not) stays
     // correct. Default 8 = safe on un-flashed bridges.
     unsigned int injectReportDelayMs = 8;
+    // Milliseconds paced between the <=127 px chunks of a SINGLE relative mouse move. Separate
+    // from injectReportDelayMs because a move is the one operation that fans out into hundreds of
+    // reports: positioning the pointer means slamming to a corner and moving back, ~158 chunks. At
+    // 8 ms that is ~2.6 s per click — and worse than it looks, since nothing here calls
+    // timeBeginPeriod, so every Sleep(8) rounds up to the ~15.6 ms scheduler tick. The bridge FIFO
+    // firmware absorbs the burst (128-deep queue, one report drained per 125 us microframe), so a
+    // flashed bridge can run this at 0 and take a click from ~2.6 s to ~40 ms. Default 8 = the old
+    // behaviour, safe on un-flashed bridges.
+    unsigned int injectMoveDelayMs = 8;
     HotkeyConfig menuHotkey;
     // Operator take-back / hand-back hotkey. Per-instance so each target can dodge its own
     // conflicts (e.g. SINA already uses Ctrl+Alt+P). Default: Ctrl+Alt+N.

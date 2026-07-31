@@ -1369,6 +1369,7 @@ void Application::loadPersistentSettings()
     settings_.mouseAbsoluteMode = false;
     inputCaptureManager_.setAbsoluteMode(settings_.mouseAbsoluteMode);
     inputCaptureManager_.setInjectReportDelayMs(settings_.injectReportDelayMs);
+    inputCaptureManager_.setInjectMoveDelayMs(settings_.injectMoveDelayMs);
     inputCaptureManager_.setPauseHotkey(settings_.pauseHotkey.virtualKey,
                                         settings_.pauseHotkey.requireCtrl,
                                         settings_.pauseHotkey.requireShift,

@@ -44,6 +44,9 @@ public:
     // Milliseconds paced between injected HID reports. 8 suits the old single-slot bridge;
     // a FIFO-firmware bridge can run this at 0. Thread-safe.
     void setInjectReportDelayMs(unsigned ms) { injectReportDelayMs_.store(ms, std::memory_order_release); }
+    // Pacing between the chunks of one relative move (see AppSettings::injectMoveDelayMs). Split
+    // from the report delay because a single move fans out into hundreds of reports. Thread-safe.
+    void setInjectMoveDelayMs(unsigned ms) { injectMoveDelayMs_.store(ms, std::memory_order_release); }
     [[nodiscard]] bool relativeCaptureActive() const noexcept { return relativeCaptureActive_.load(std::memory_order_acquire); }
     void requestCursorUncapture();
     void setMenuOpen(bool open);
@@ -153,6 +156,7 @@ private:
     std::atomic<bool> relativeCaptureActive_{false};
     std::atomic<bool> sessionActive_{false};        // a session (agent/paused) exists; gates take-back hotkey
     std::atomic<unsigned> injectReportDelayMs_{8};  // pacing between injected reports; see setter
+    std::atomic<unsigned> injectMoveDelayMs_{8};    // pacing within one relative move; see setter
     // Take-back hotkey config (default Ctrl+Alt+N); set from AppSettings::pauseHotkey.
     std::atomic<UINT> pauseHotkeyVk_{'N'};
     std::atomic<bool> pauseReqCtrl_{true};

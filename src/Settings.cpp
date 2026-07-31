@@ -451,6 +451,10 @@ AppSettings SettingsManager::load()
     tryParseBool(content, "remoteControlEnabled", settings.remoteControlEnabled);
     tryParseBool(content, "bridgeAbsoluteMouse", settings.bridgeAbsoluteMouse);
     tryParseUInt(content, "injectReportDelayMs", settings.injectReportDelayMs);
+    // Absent from older settings files: fall back to injectReportDelayMs so an un-migrated
+    // instance keeps exactly its current pacing rather than silently speeding up.
+    settings.injectMoveDelayMs = settings.injectReportDelayMs;
+    tryParseUInt(content, "injectMoveDelayMs", settings.injectMoveDelayMs);
     parseHotkey(content, "menuHotkey", settings.menuHotkey);
     parseHotkey(content, "pauseHotkey", settings.pauseHotkey);
     if (settings.pauseHotkey.virtualKey == 0)
@@ -521,6 +525,7 @@ void SettingsManager::save(const AppSettings& settings) const
     file << "  \"remoteControlEnabled\": " << (settings.remoteControlEnabled ? "true" : "false") << ",\n";
     file << "  \"bridgeAbsoluteMouse\": " << (settings.bridgeAbsoluteMouse ? "true" : "false") << ",\n";
     file << "  \"injectReportDelayMs\": " << settings.injectReportDelayMs << ",\n";
+    file << "  \"injectMoveDelayMs\": " << settings.injectMoveDelayMs << ",\n";
     file << "  \"menuHotkey\": {\n";
     file << "    \"virtualKey\": \"VK_0x";
     file << std::uppercase << std::hex << std::setw(2) << std::setfill('0') << settings.menuHotkey.virtualKey;

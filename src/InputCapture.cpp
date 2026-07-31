@@ -1552,7 +1552,14 @@ void InputCaptureManager::injectMouseMove(int dx, int dy)
         // pause (operator take-back) blocks on it to release held input, and without this a long
         // clamped move could hold it — and thus stall the take-back — for over a second.
         if (!forwardingSuspended_.load(std::memory_order_acquire)) break;
-        Sleep(injectReportDelayMs_.load(std::memory_order_acquire));
+        // Paced separately from single-report injects: a move is chunked into <=127 px steps, so a
+        // corner-slam is ~158 reports and any per-chunk sleep is multiplied by that. Skip the call
+        // outright at 0 — Sleep(0) still yields the rest of the timeslice, which at this fan-out is
+        // exactly the cost we're removing.
+        if (const unsigned moveDelay = injectMoveDelayMs_.load(std::memory_order_acquire); moveDelay != 0)
+        {
+            Sleep(moveDelay);
+        }
     } while (dx != 0 || dy != 0);
 }
 
