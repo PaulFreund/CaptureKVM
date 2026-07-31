@@ -60,6 +60,7 @@ inline constexpr const char* kErrInstanceRequired      = "INSTANCE_REQUIRED";   
 inline constexpr const char* kErrInstanceNotFound      = "INSTANCE_NOT_FOUND";
 inline constexpr const char* kErrInternal              = "INTERNAL";
 inline constexpr const char* kErrOutcomeUnknown        = "OUTCOME_UNKNOWN";         // conn lost mid-action
+inline constexpr const char* kErrPreconditionUnmet     = "PRECONDITION_UNMET";      // --expect-text not on screen; inject refused
 
 // ---- Pure helpers -----------------------------------------------------------
 

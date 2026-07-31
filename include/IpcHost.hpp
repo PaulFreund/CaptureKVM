@@ -75,6 +75,10 @@ struct IpcSessionResult {
     std::string errorCode;
     std::string errorMessage;
     IpcSessionInfo info;
+    // Session-owner capability token, minted by `acquire` and returned ONLY to the acquiring
+    // caller. Required on every subsequent inject. Deliberately never surfaced by `session
+    // status`, so a same-user read-only client (the kvm-scout perception tier) cannot learn it.
+    std::string token;
 };
 
 // ---- Injection actions ------------------------------------------------------
@@ -90,6 +94,7 @@ struct IpcMouseAction {
     int wheel = 0;
     int pan = 0;
     bool releaseAll = false;         // release every injected button
+    std::string token;               // session-owner token from `acquire`; required to inject
 };
 
 // One inject-keyboard invocation. tap combos are pressed/released around any held modifiers.
@@ -100,6 +105,7 @@ struct IpcKeyboardAction {
     std::string type;                // literal text to type (layout-mapped)
     std::string layout;              // per-call layout override ("de"|"us"); empty = configured
     bool releaseAll = false;         // zero report — release everything
+    std::string token;               // session-owner token from `acquire`; required to inject
 };
 
 struct IpcInjectResult {

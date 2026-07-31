@@ -20,8 +20,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <string>
 
 #include "nlohmann/json.hpp"
@@ -372,6 +374,32 @@ buildOcrBitmap(const IpcFrame& f, UINT ox, UINT oy, UINT rw, UINT rh, UINT scale
     reference.Close();
     buffer.Close();
     return bitmap;
+}
+
+// Lowercase + collapse runs of whitespace to single spaces + trim. Shared by get-text --expect
+// and the inject-time precondition so both judge "is this text on screen" identically (OCR spacing
+// and case are noisy, so the match is deliberately forgiving).
+std::string normalizeForMatch(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    bool prevSpace = false;
+    for (unsigned char c : s) {
+        if (std::isspace(c)) {
+            if (!out.empty() && !prevSpace) { out.push_back(' '); prevSpace = true; }
+        } else {
+            out.push_back(static_cast<char>(std::tolower(c)));
+            prevSpace = false;
+        }
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
+// Normalized, case/whitespace-tolerant substring test.
+bool normalizedContains(const std::string& haystack, const std::string& needle) {
+    const std::string h = normalizeForMatch(haystack);
+    const std::string n = normalizeForMatch(needle);
+    return !n.empty() && h.find(n) != std::string::npos;
 }
 
 // OCR a sub-rectangle of the frame. `lang` empty => user-profile languages;
@@ -800,7 +828,9 @@ std::string IpcServer::dispatch(const std::string& rawRequest) {
                          {"result", infoJson(sr.info)}};
             return reply(body);
         }
-        return reply(json{{"ok", true}, {"result", infoJson(sr.info)}});
+        json result = infoJson(sr.info);
+        if (sub == "acquire" && !sr.token.empty()) result["token"] = sr.token;  // token only to the acquirer
+        return reply(json{{"ok", true}, {"result", result}});
     }
 
     if (cmd == ipc::kCmdRequestHuman) {
@@ -833,7 +863,59 @@ std::string IpcServer::dispatch(const std::string& rawRequest) {
         return reply(body);
     };
 
+    // Inject-time OCR precondition. If --expect-text is present, OCR the (optional) --expect-region
+    // of the current frame and refuse the inject unless the text is on screen. This is the only way
+    // the host can check TARGET-side state (which page/field is up): it has pixels, not a window
+    // handle on the remote machine. It exists to break the "click missed the field -> keystrokes got
+    // read as page shortcuts" cascade — the assertion fails once the screen isn't what the inject
+    // assumed, so the keystrokes are refused instead of firing blind. Returns a ready-to-send error
+    // reply when the guard is requested and fails (or errors); nullopt to proceed. A small TOCTOU
+    // remains (the frame could change between this OCR and the HID report), but it is far tighter
+    // than the agent doing a separate get-text then inject across two round-trips.
+    auto injectPreconditionRefusal = [&]() -> std::optional<std::string> {
+        const std::string expect = paramStr(params, "expect-text");
+        if (expect.empty()) return std::nullopt;  // no guard requested
+        IpcFrame frame;
+        if (!host_.ipcCopyLatestFrame(frame)) {
+            return fail(ipc::kErrNoFrame, "no video frame yet; cannot check --expect-text");
+        }
+        UINT ox = 0, oy = 0, rw = frame.width, rh = frame.height;
+        const std::string region = paramStr(params, "expect-region");
+        if (!region.empty()) {
+            int x = 0, y = 0, w = 0, h = 0;
+            if (sscanf_s(region.c_str(), "%d,%d,%d,%d", &x, &y, &w, &h) != 4) {
+                return fail(ipc::kErrBadRequest, "--expect-region must be 'x,y,w,h'");
+            }
+            if (x < 0 || y < 0 || w <= 0 || h <= 0 ||
+                static_cast<UINT>(x) + static_cast<UINT>(w) > frame.width ||
+                static_cast<UINT>(y) + static_cast<UINT>(h) > frame.height) {
+                return fail(ipc::kErrBadRequest,
+                            "--expect-region " + region + " is out of bounds for the " +
+                                std::to_string(frame.width) + "x" + std::to_string(frame.height) + " frame");
+            }
+            ox = static_cast<UINT>(x); oy = static_cast<UINT>(y);
+            rw = static_cast<UINT>(w); rh = static_cast<UINT>(h);
+        }
+        OcrOutput ocr;
+        std::string code, message;
+        if (!recognizeText(frame, ox, oy, rw, rh, paramStr(params, "lang"), 0, ocr, code, message)) {
+            return fail(code.c_str(), message);
+        }
+        if (normalizedContains(ocr.text, expect)) return std::nullopt;  // guard satisfied -> proceed
+        std::string seen = ocr.text;
+        if (seen.size() > 240) seen = seen.substr(0, 240) + "…";
+        return reply(json{{"ok", false},
+                          {"error", {{"code", ipc::kErrPreconditionUnmet},
+                                     {"message", "refused: expected text not on screen — the target "
+                                                 "is not in the state this inject assumed"}}},
+                          {"result", {{"expected", expect},
+                                      {"seen", seen},
+                                      {"region", region.empty() ? std::string("full-frame") : region},
+                                      {"frameId", frame.frameId}}}});
+    };
+
     if (cmd == ipc::kCmdInjectMouse) {
+        if (auto refusal = injectPreconditionRefusal()) return *refusal;
         IpcMouseAction ma;
         std::string move = paramStr(params, "move");
         if (!move.empty()) {
@@ -852,12 +934,14 @@ std::string IpcServer::dispatch(const std::string& rawRequest) {
         ma.wheel = static_cast<int>(paramLong(params, "wheel", 0));
         ma.pan = static_cast<int>(paramLong(params, "pan", 0));
         ma.releaseAll = paramBool(params, "release-all");
+        ma.token = paramStr(params, "token");
         IpcInjectResult ir = host_.ipcInjectMouse(ma);
         if (!ir.ok) return injectFail(ir);
         return reply(json{{"ok", true}, {"result", {{"injected", "mouse"}}}});
     }
 
     if (cmd == ipc::kCmdInjectKeyboard) {
+        if (auto refusal = injectPreconditionRefusal()) return *refusal;
         IpcKeyboardAction ka;
         ka.tap = splitCsv(paramStr(params, "tap"));
         ka.down = splitCsv(paramStr(params, "down"));
@@ -865,6 +949,7 @@ std::string IpcServer::dispatch(const std::string& rawRequest) {
         ka.type = paramStr(params, "type");
         ka.layout = paramStr(params, "layout");
         ka.releaseAll = paramBool(params, "release-all");
+        ka.token = paramStr(params, "token");
         IpcInjectResult ir = host_.ipcInjectKeyboard(ka);
         if (!ir.ok) return injectFail(ir);
         json result = {{"injected", "keyboard"}};
@@ -995,6 +1080,15 @@ std::string IpcServer::dispatch(const std::string& rawRequest) {
             {"targetHeight", frame.height},
             {"frameId", frame.frameId},
         };
+        // Optional post-type verification: --expect "text" adds a `matched` boolean (normalized,
+        // case/whitespace-tolerant substring test against the OCR'd region). Lets the caller confirm a
+        // typed value landed by reading a boolean instead of reasoning over the OCR dump. It is a pure
+        // read (no injection capability added), so it works on any instance, classified box included.
+        const std::string expect = paramStr(params, "expect");
+        if (!expect.empty()) {
+            result["expected"] = expect;
+            result["matched"] = normalizedContains(ocr.text, expect);
+        }
         return reply(json{{"ok", true}, {"result", result}});
     }
 

@@ -1,3 +1,4 @@
+#define _CRT_RAND_S  // enable rand_s (OS CSPRNG); must precede any <stdlib.h>, which Windows.h pulls in
 #include "Application.hpp"
 #include "DeviceEnumeration.hpp"
 #include "IpcServer.hpp"
@@ -26,6 +27,26 @@
 
 namespace
 {
+    // 128 random bits from the OS CSPRNG (rand_s -> RtlGenRandom), hex-encoded -> the session-owner
+    // token. Binding injection to this token means a client that lacks it (e.g. something speaking raw
+    // JSON to the pipe) is refused NOT_LEASE_OWNER. CAVEAT: the owner must pass the token on the
+    // pckvmctl command line, so a same-user process that scrapes process command lines (WMI) during a
+    // live inject could observe it. The token is therefore defense-in-depth, NOT a full substitute for
+    // confining the perception tier — which is why the scout is still not run on the classified box.
+    // Defined here (before its use in ipcSessionAcquire) so it is in scope.
+    std::string generateSessionToken()
+    {
+        unsigned int w[4] = {0, 0, 0, 0};
+        for (unsigned int& x : w)
+        {
+            if (rand_s(&x) != 0) x = 0;  // rand_s only fails on a bad argument, which cannot happen here
+        }
+        std::ostringstream oss;
+        oss << std::hex << std::setfill('0');
+        for (unsigned int x : w) oss << std::setw(8) << x;
+        return oss.str();
+    }
+
     constexpr wchar_t kWindowClassName[] = L"PCKVM.GC573.Window";
     constexpr int kDefaultWidth = 1920;
     constexpr int kDefaultHeight = 1080;
@@ -329,6 +350,7 @@ IpcSessionResult Application::ipcSessionAcquire(int ttlSeconds, const std::strin
     sessionPurpose_ = purpose;
     sessionPausedReason_.clear();
     sessionResumeRequiresHuman_ = false;  // a fresh lease starts without a pending human checkpoint
+    sessionOwnerToken_ = generateSessionToken();  // bind injection to this acquirer
     // Clamp the agent-chosen TTL to a hard ceiling so a misbehaving agent can't disable the
     // unattended auto-release by requesting a near-infinite lease.
     int ttl = ttlSeconds > 0 ? ttlSeconds : kDefaultTtlSeconds;
@@ -338,6 +360,7 @@ IpcSessionResult Application::ipcSessionAcquire(int ttlSeconds, const std::strin
     inputCaptureManager_.releaseAllInjected();  // start the handoff from a known-zero device state
     logApp("[Session] acquired (" + (purpose.empty() ? std::string("no purpose") : purpose) + ")");
     r.ok = true;
+    r.token = sessionOwnerToken_;  // returned ONLY here — the acquirer keeps it; never in session status
     r.info = sessionInfoLocked();
     return r;
 }
@@ -360,6 +383,7 @@ IpcSessionResult Application::ipcSessionRelease()
     sessionPurpose_.clear();
     sessionPausedReason_.clear();
     sessionResumeRequiresHuman_ = false;
+    sessionOwnerToken_.clear();
     applySessionForwarding();
     inputCaptureManager_.releaseAllInjected();  // fail-safe: drop any held keys/buttons
     logApp("[Session] released");
@@ -483,6 +507,7 @@ void Application::checkSessionExpiry()
         sessionPurpose_.clear();
         sessionPausedReason_.clear();
         sessionResumeRequiresHuman_ = false;
+        sessionOwnerToken_.clear();
         applySessionForwarding();
         inputCaptureManager_.releaseAllInjected();  // fail-safe: drop any held keys/buttons
     }
@@ -531,6 +556,7 @@ void Application::forceReleaseSessionForOperator(const std::string& reason)
     sessionPurpose_.clear();
     sessionPausedReason_.clear();
     sessionResumeRequiresHuman_ = false;
+    sessionOwnerToken_.clear();
     applySessionForwarding();
     inputCaptureManager_.releaseAllInjected();
 }
@@ -559,6 +585,7 @@ void Application::checkRenderStall()
         sessionPurpose_.clear();
         sessionPausedReason_.clear();
         sessionResumeRequiresHuman_ = false;
+        sessionOwnerToken_.clear();
         applySessionForwarding();
         inputCaptureManager_.releaseAllInjected();
     }
@@ -587,6 +614,13 @@ IpcInjectResult Application::ipcInjectMouse(const IpcMouseAction& a)
         {
             r.errorCode = "NO_ACTIVE_SESSION";
             r.errorMessage = "acquire an agent-active session first (pckvmctl session acquire)";
+            return r;
+        }
+        if (a.token != sessionOwnerToken_)
+        {
+            r.errorCode = "NOT_LEASE_OWNER";
+            r.errorMessage = "inject refused: present the session-owner token from `session acquire` "
+                             "(--token). Only the tier that holds the lease may inject.";
             return r;
         }
     }
@@ -653,6 +687,13 @@ IpcInjectResult Application::ipcInjectKeyboard(const IpcKeyboardAction& a)
         {
             r.errorCode = "NO_ACTIVE_SESSION";
             r.errorMessage = "acquire an agent-active session first (pckvmctl session acquire)";
+            return r;
+        }
+        if (a.token != sessionOwnerToken_)
+        {
+            r.errorCode = "NOT_LEASE_OWNER";
+            r.errorMessage = "inject refused: present the session-owner token from `session acquire` "
+                             "(--token). Only the tier that holds the lease may inject.";
             return r;
         }
     }

@@ -176,6 +176,11 @@ private:
     // An operator take-back (Ctrl+Alt+N) is sticky: it never auto-expires back to an agent-acquirable
     // Idle, so a walked-away operator's control can't silently revert to the agent.
     bool pauseByOperator_ = false;
+    // Capability token minted at acquire and returned only to the acquiring caller; every inject must
+    // present it (see ipcInjectMouse/Keyboard). This binds injection to the lease OWNER, so a same-user
+    // read-only client (the kvm-scout perception tier) that can reach the pipe still cannot inject under
+    // the owner's live lease. Empty exactly when the session is Idle.
+    std::string sessionOwnerToken_;
     int sessionTtlSeconds_ = 0;
     std::chrono::steady_clock::time_point sessionAcquiredTime_{};
     std::chrono::steady_clock::time_point sessionPausedTime_{};

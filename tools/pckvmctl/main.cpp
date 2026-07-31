@@ -321,16 +321,29 @@ int cmdHelp(const Args& a) {
                           "the operator can lift a request-human pause; an agent `session resume` is refused."}},
             json{{"name", ipc::kCmdInjectMouse},
                  {"summary", "inject relative mouse motion, buttons, and wheel (needs a session)"},
-                 {"usage", "inject-mouse [--move dx,dy] [--down B] [--up B] [--click B [--double]] "
-                           "[--wheel N] [--pan N] [--release-all]   (B = left|right|middle|x1|x2)"}},
+                 {"usage", "inject-mouse --token T [--move dx,dy | --move-to x,y] [--down B] [--up B] "
+                           "[--click B [--double]] [--wheel N] [--pan N] [--release-all] "
+                           "[--expect-text STR [--expect-region x,y,w,h]]   (B = left|right|middle|x1|x2)"},
+                 {"moveTo", "--move-to x,y positions the pointer at an exact target-native pixel (the "
+                            "coordinate space of get-text boxes / get-image) in one report — no corner-slam. "
+                            "Needs an absolute-capable bridge; refused with BAD_REQUEST on a relative-only "
+                            "instance (bridgeAbsoluteMouse=false, e.g. SINA), where you use --move dx,dy."},
+                 {"note", "--expect-text STR is a focus/context guard: the host OCRs --expect-region (or the "
+                          "whole frame) and REFUSES the inject with PRECONDITION_UNMET unless STR is on screen, "
+                          "returning what it saw. Use it so a click/type can't fire into the wrong window when "
+                          "the screen isn't what you assumed."}},
             json{{"name", ipc::kCmdInjectKeyboard},
                  {"summary", "inject keys, combos, and text (needs a session)"},
-                 {"usage", "inject-keyboard [--tap COMBO[,COMBO]] [--down K] [--up K] [--type TEXT] "
-                           "[--layout de|us] [--release-all]"},
+                 {"usage", "inject-keyboard --token T [--tap COMBO[,COMBO]] [--down K] [--up K] [--type TEXT] "
+                           "[--layout de|us] [--release-all] [--expect-text STR [--expect-region x,y,w,h]]"},
                  {"keyNames", "letters a-z, digits, f1-f24, enter esc tab space backspace delete "
                               "home end pageup pagedown insert up down left right; modifiers "
                               "ctrl shift alt win (l/r variants, altgr); combos like ctrl+alt+del; "
-                              "raw escape hatch usage:0xNN / mod:0xNN"}},
+                              "raw escape hatch usage:0xNN / mod:0xNN"},
+                 {"note", "--expect-text STR guards the inject: the host OCRs --expect-region (or the whole "
+                          "frame) and REFUSES with PRECONDITION_UNMET unless STR is on screen. Gate a type on "
+                          "the field/page being present so keystrokes can't land in the wrong place (or become "
+                          "page shortcuts) after a mis-click."}},
             json{{"name", ipc::kCmdHelp},     {"summary", "this help; 'help --json' for the machine manifest"}},
         })},
         {"globalFlags", json::array({
