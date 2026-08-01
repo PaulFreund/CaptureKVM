@@ -491,7 +491,7 @@ UINT takebackBroadcastMessage()
 {
     // Registered once per process; the OS hands every process the same id for a given name, which
     // is what makes a PostMessage(HWND_BROADCAST, ...) reach the other pckvm instances.
-    static const UINT message = RegisterWindowMessageW(L"pckvm.takeback.pauseAll");
+    static const UINT message = RegisterWindowMessageW(L"pckvm.takeback.pressed");
     return message;
 }
 
@@ -509,19 +509,28 @@ bool InputCaptureManager::isOperatorsInstance() const
         }
     }
     // Foreground is not the only signal: while an agent drives, the operator often watches without
-    // having clicked the window, so their input never focused it. A cursor resting over our video
+    // having clicked the window, so their input never focused it. A cursor resting over our window
     // says "this is the screen I'm on" just as well.
+    //
+    // This deliberately does NOT use getVideoBounds/getCaptureBounds: those are published by
+    // updateInputCaptureBounds, which marks them valid only while this window is FOREGROUND
+    // (see Application::updateInputCaptureBounds, `windowActive`). Reading them here made the
+    // cursor test dead code — it could only ever succeed in the case the foreground test above had
+    // already caught, so ownership silently collapsed to "am I foreground". Ask the OS directly
+    // instead, which works regardless of focus.
     POINT cursor{};
-    if (GetCursorPos(&cursor))
+    if (mine != nullptr && GetCursorPos(&cursor))
     {
-        RECT bounds{};
-        if (getVideoBounds(bounds) && PtInRect(&bounds, cursor) != FALSE)
+        RECT windowRect{};
+        if (GetWindowRect(mine, &windowRect) && PtInRect(&windowRect, cursor) != FALSE)
         {
-            return true;
-        }
-        if (getCaptureBounds(bounds) && PtInRect(&bounds, cursor) != FALSE)
-        {
-            return true;
+            // Inside our rectangle, but another window may be stacked on top of us there. Only
+            // claim ownership if we are actually the window under the pointer.
+            const HWND under = WindowFromPoint(cursor);
+            if (under == mine || (under != nullptr && GetAncestor(under, GA_ROOTOWNER) == mine))
+            {
+                return true;
+            }
         }
     }
     return false;
@@ -529,7 +538,22 @@ bool InputCaptureManager::isOperatorsInstance() const
 
 bool InputCaptureManager::checkPauseHotkey(WPARAM wParam, const KBDLLHOOKSTRUCT& data)
 {
-    if (static_cast<UINT>(data.vkCode) != pauseHotkeyVk_.load(std::memory_order_acquire))
+    // Two distinct gestures, never one toggle:
+    //   reclaim  (default Ctrl+Alt+N) — the operator TAKES control. Pauses every instance.
+    //   handback (default Ctrl+Alt+B) — the operator GIVES control back, on their screen only.
+    // They were one toggling key before. With two machines that made the pair swap on every press,
+    // and worse, it meant the emergency key could hand control TO an agent: press it while already
+    // paused and the machine you are looking at starts driving again. A panic key must never do
+    // that, so the reclaim now only ever pauses.
+    //
+    // They also deliberately use different LETTERS rather than reclaim+Shift. The reclaim tolerates
+    // extra modifiers on purpose (a stray Shift must never block it), so a Shift-based hand-back
+    // would be indistinguishable from a reclaim pressed with Shift held — and would resolve to the
+    // dangerous meaning.
+    const UINT vk = static_cast<UINT>(data.vkCode);
+    const bool isReclaimKey = (vk == pauseHotkeyVk_.load(std::memory_order_acquire));
+    const bool isHandbackKey = (vk == resumeHotkeyVk_.load(std::memory_order_acquire));
+    if (!isReclaimKey && !isHandbackKey)
     {
         return false;
     }
@@ -565,36 +589,34 @@ bool InputCaptureManager::checkPauseHotkey(WPARAM wParam, const KBDLLHOOKSTRUCT&
     const bool shift = pauseModShift_.load(std::memory_order_acquire) || ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);
     const bool alt = pauseModAlt_.load(std::memory_order_acquire) || ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
     const bool win = pauseModWin_.load(std::memory_order_acquire) || (((GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) != 0);
-    if ((pauseReqCtrl_.load(std::memory_order_acquire) && !ctrl) ||
-        (pauseReqShift_.load(std::memory_order_acquire) && !shift) ||
-        (pauseReqAlt_.load(std::memory_order_acquire) && !alt) ||
-        (pauseReqWin_.load(std::memory_order_acquire) && !win))
+    const bool wantCtrl  = isReclaimKey ? pauseReqCtrl_.load(std::memory_order_acquire)  : resumeReqCtrl_.load(std::memory_order_acquire);
+    const bool wantShift = isReclaimKey ? pauseReqShift_.load(std::memory_order_acquire) : resumeReqShift_.load(std::memory_order_acquire);
+    const bool wantAlt   = isReclaimKey ? pauseReqAlt_.load(std::memory_order_acquire)   : resumeReqAlt_.load(std::memory_order_acquire);
+    const bool wantWin   = isReclaimKey ? pauseReqWin_.load(std::memory_order_acquire)   : resumeReqWin_.load(std::memory_order_acquire);
+    if ((wantCtrl && !ctrl) || (wantShift && !shift) || (wantAlt && !alt) || (wantWin && !win))
     {
         return false;
     }
     pauseHotkeyLatched_ = true;  // fire exactly once per physical press
-    // Route by ownership, not by hook order. Every instance hooks globally and sees this press, and
-    // whoever handles it consumes the event so the others never do — so without this the reclaim
-    // lands on whichever pckvm happened to install its hook first, not the screen the operator is
-    // on. (Observed live: pressing it on SINA paused the Mac and left production driving.)
-    //   - this is the operator's screen -> handle it here, toggling (so they can also hand back)
-    //   - it isn't -> broadcast a PAUSE to every instance, including us
-    // The broadcast makes the intended target pause regardless of hook order; the worst case is an
-    // extra instance pausing too, which is the safe direction for an emergency reclaim. It also
-    // keeps the single-instance guarantee intact: an operator working in some other app entirely
-    // still reclaims, because the broadcast comes back to us. Resume stays local by design — only
-    // the instance the operator is looking at can hand control back.
-    if (isOperatorsInstance())
-    {
-        if (HWND target = targetWindow_.load(std::memory_order_acquire))
-        {
-            PostMessage(target, WM_INPUT_CAPTURE_TOGGLE_PAUSE, 0, 0);
-        }
-    }
-    else
-    {
-        PostMessage(HWND_BROADCAST, takebackBroadcastMessage(), 0, 0);
-    }
+    // Broadcast the EVENT, never a decision. Every instance installs a global hook, so they all see
+    // this press — but the first hook in the chain consumes it, and the others then never run. Hooks
+    // fire in reverse installation order, so "first" is simply whichever pckvm started last.
+    //
+    // An earlier version had the deciding instance ask isOperatorsInstance() here and, if the answer
+    // was no, broadcast a pause-everyone. That let exactly one instance decide for the whole fleet:
+    // with two running, the last-started one always answered for both, so the operator's own screen
+    // never got to toggle. Observed live: with the cursor on the Mac, both paused (the other instance
+    // broadcast) and the Mac could then never be resumed, because a pause-only broadcast has no way
+    // to hand control back. Resuming worked only from the instance whose hook happened to run first.
+    //
+    // So: consume the key (it must not reach the target) and tell everyone WHICH gesture happened.
+    // wParam carries it; every instance, including this one, then acts on its own UI thread.
+    //
+    // A reclaim needs no ownership test at all — every instance pauses — which is exactly what an
+    // emergency path should be: it cannot fail because we guessed the wrong screen. Ownership is
+    // consulted only for the hand-back, where getting it wrong merely means nothing resumes.
+    PostMessage(HWND_BROADCAST, takebackBroadcastMessage(),
+                isReclaimKey ? kTakebackReclaim : kTakebackHandback, 0);
     return true;
 }
 

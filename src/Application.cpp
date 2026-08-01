@@ -307,10 +307,33 @@ void Application::pauseSessionFromHost()
     }
 }
 
+// Hand-back counterpart: PausedForHuman -> AgentActive, on the operator's own screen only. Never
+// pauses, so the hand-back gesture can't take control away from an operator by accident either.
+void Application::resumeSessionFromHost()
+{
+    std::lock_guard<std::mutex> lock(sessionMutex_);
+    if (sessionState_ == IpcSessionState::PausedForHuman)
+    {
+        // Release any physically-held modifier keys (notably this combo's own) on the target while
+        // forwarding is still active, so nothing stays stuck down once the key-ups get dropped.
+        inputCaptureManager_.clearModifierState();
+        resumeLocked();
+    }
+}
+
 std::string Application::pauseHotkeyLabel() const
 {
+    return hotkeyLabel(settings_.pauseHotkey);
+}
+
+std::string Application::resumeHotkeyLabel() const
+{
+    return hotkeyLabel(settings_.resumeHotkey);
+}
+
+std::string Application::hotkeyLabel(const HotkeyConfig& h) const
+{
     // settings_ is only mutated on the UI thread (startup + overlay), same thread as the banner.
-    const HotkeyConfig& h = settings_.pauseHotkey;
     std::string s;
     if (h.requireCtrl) s += "Ctrl+";
     if (h.requireShift) s += "Shift+";
@@ -388,7 +411,7 @@ IpcSessionResult Application::ipcSessionRelease()
         // bypass the checkpoint (defeating a request-human or an operator take-back). Only the
         // operator's hotkey lifts it; it also self-expires after kMaxPauseSeconds.
         r.errorCode = "RELEASE_REQUIRES_HUMAN";
-        r.errorMessage = "cannot release a human-required pause; the operator hands back with " + pauseHotkeyLabel();
+        r.errorMessage = "cannot release a human-required pause; the operator hands back with " + resumeHotkeyLabel();
         r.info = sessionInfoLocked();
         return r;
     }
@@ -439,7 +462,7 @@ IpcSessionResult Application::ipcSessionResume()
         // A request-human or operator take-back can only be lifted by the operator's hotkey, so
         // an agent cannot un-pause its own human checkpoint over IPC.
         r.errorCode = "RESUME_REQUIRES_HUMAN";
-        r.errorMessage = "this pause can only be lifted by the operator (" + pauseHotkeyLabel() + ")";
+        r.errorMessage = "this pause can only be lifted by the operator (" + resumeHotkeyLabel() + ")";
         r.info = sessionInfoLocked();
         return r;
     }
@@ -997,9 +1020,27 @@ LRESULT CALLBACK Application::windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
 
     // Cross-instance take-back. RegisterWindowMessage ids are resolved at runtime, so this can't be
     // a switch case and has to be tested before the switch.
+    //
+    // Every instance gets this, including the one whose hook saw the key, and each answers for
+    // ITSELF: the screen the operator is on toggles (so they can hand control back too), everyone
+    // else only pauses. Deciding here rather than in the hook is the point — the hook that fires is
+    // whichever instance started last, and letting it decide for the fleet meant the operator's own
+    // screen could never resume.
     if (msg == takebackBroadcastMessage())
     {
-        self->pauseSessionFromHost();
+        if (wParam == kTakebackReclaim)
+        {
+            // Emergency path: every instance pauses, no ownership test. The operator pressed the
+            // key to TAKE control, so this must never hand any machine to an agent, and it must
+            // not depend on us correctly guessing which screen they meant.
+            self->pauseSessionFromHost();
+        }
+        else if (self->inputCaptureManager_.isOperatorsInstance())
+        {
+            // Hand-back: only the screen the operator is actually on resumes. Guessing wrong here
+            // just means nothing resumes, which is the harmless direction.
+            self->resumeSessionFromHost();
+        }
         self->requestImmediateRender();  // update the banner right away
         return 0;
     }
@@ -1388,6 +1429,11 @@ void Application::loadPersistentSettings()
                                         settings_.pauseHotkey.requireShift,
                                         settings_.pauseHotkey.requireAlt,
                                         settings_.pauseHotkey.requireWin);
+    inputCaptureManager_.setResumeHotkey(settings_.resumeHotkey.virtualKey,
+                                         settings_.resumeHotkey.requireCtrl,
+                                         settings_.resumeHotkey.requireShift,
+                                         settings_.resumeHotkey.requireAlt,
+                                         settings_.resumeHotkey.requireWin);
     audioEnabled_ = shouldEnableCaptureAudio();
 }
 

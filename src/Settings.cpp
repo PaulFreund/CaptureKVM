@@ -373,6 +373,21 @@ HotkeyConfig SettingsManager::defaultPauseHotkey()
     return config;
 }
 
+HotkeyConfig SettingsManager::defaultResumeHotkey()
+{
+    HotkeyConfig config;
+    config.virtualKey = 'B';      // Ctrl+Alt+B — "back". A separate KEY, not reclaim+Shift.
+    config.chordVirtualKey = 0;
+    config.requireCtrl = true;
+    config.requireRightCtrl = false;
+    config.requireShift = false;
+    config.requireAlt = true;
+    config.requireWin = false;
+    // German/QWERTZ note: AltGr arrives as Ctrl+Alt, so a Ctrl+Alt hotkey whose key carries an
+    // AltGr glyph can be triggered by ordinary typing. 'B' has none (nor does the reclaim's 'N').
+    return config;
+}
+
 std::filesystem::path SettingsManager::determineSettingsPath()
 {
     wchar_t buffer[MAX_PATH];
@@ -460,6 +475,11 @@ AppSettings SettingsManager::load()
     if (settings.pauseHotkey.virtualKey == 0)
     {
         settings.pauseHotkey = defaultPauseHotkey();  // absent in older settings files
+    }
+    parseHotkey(content, "resumeHotkey", settings.resumeHotkey);
+    if (settings.resumeHotkey.virtualKey == 0)
+    {
+        settings.resumeHotkey = defaultResumeHotkey();  // absent in older settings files
     }
 
     const bool legacyMenuHotkey =
@@ -551,6 +571,19 @@ void SettingsManager::save(const AppSettings& settings) const
     file << "    \"requireShift\": " << (settings.pauseHotkey.requireShift ? "true" : "false") << ",\n";
     file << "    \"requireAlt\": " << (settings.pauseHotkey.requireAlt ? "true" : "false") << ",\n";
     file << "    \"requireWin\": " << (settings.pauseHotkey.requireWin ? "true" : "false") << "\n";
+    file << "  },\n";
+    file << "  \"resumeHotkey\": {\n";
+    file << "    \"virtualKey\": \"VK_0x";
+    file << std::uppercase << std::hex << std::setw(2) << std::setfill('0') << settings.resumeHotkey.virtualKey;
+    file << std::nouppercase << std::dec << std::setfill(' ') << "\",\n";
+    file << "    \"chordVirtualKey\": \"VK_0x";
+    file << std::uppercase << std::hex << std::setw(2) << std::setfill('0') << settings.resumeHotkey.chordVirtualKey;
+    file << std::nouppercase << std::dec << std::setfill(' ') << "\",\n";
+    file << "    \"requireCtrl\": " << (settings.resumeHotkey.requireCtrl ? "true" : "false") << ",\n";
+    file << "    \"requireRightCtrl\": " << (settings.resumeHotkey.requireRightCtrl ? "true" : "false") << ",\n";
+    file << "    \"requireShift\": " << (settings.resumeHotkey.requireShift ? "true" : "false") << ",\n";
+    file << "    \"requireAlt\": " << (settings.resumeHotkey.requireAlt ? "true" : "false") << ",\n";
+    file << "    \"requireWin\": " << (settings.resumeHotkey.requireWin ? "true" : "false") << "\n";
     file << "  }\n";
     file << "}\n";
 }

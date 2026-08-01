@@ -57,6 +57,11 @@ struct AppSettings {
     // behaviour, safe on un-flashed bridges.
     unsigned int injectMoveDelayMs = 8;
     HotkeyConfig menuHotkey;
+    // Hand-back hotkey (default Ctrl+Alt+B): gives control back to the agent on the screen the
+    // operator is on. Deliberately a separate KEY from pauseHotkey rather than a modifier variant —
+    // the reclaim tolerates extra modifiers, so a Shift variant would be ambiguous with it, and the
+    // ambiguity would resolve to "hand control to the agent", which is the wrong way to fail.
+    HotkeyConfig resumeHotkey;
     // Operator take-back / hand-back hotkey. Per-instance so each target can dodge its own
     // conflicts (e.g. SINA already uses Ctrl+Alt+P). Default: Ctrl+Alt+N.
     // WARNING (German/QWERTZ): AltGr is delivered as Ctrl+Alt, so a Ctrl+Alt hotkey whose key has
@@ -76,6 +81,7 @@ public:
 
     static HotkeyConfig defaultMenuHotkey();
     static HotkeyConfig defaultPauseHotkey();
+    static HotkeyConfig defaultResumeHotkey();
 
 private:
     std::filesystem::path settingsFile_;

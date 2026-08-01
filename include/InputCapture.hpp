@@ -25,6 +25,11 @@ constexpr UINT WM_INPUT_CAPTURE_TOGGLE_PAUSE = WM_APP + 0x204;
 // operator, never hand it back, so a press meant for one screen can never resume another.
 UINT takebackBroadcastMessage();
 
+// wParam of that broadcast: which gesture the operator made. Kept explicit rather than implied,
+// because the two mean opposite things and only one of them is safe to guess wrong.
+constexpr WPARAM kTakebackReclaim = 0;   // operator TAKES control — every instance pauses
+constexpr WPARAM kTakebackHandback = 1;  // operator GIVES control back — only their screen resumes
+
 class SerialStreamer;
 
 class InputCaptureManager {
@@ -53,6 +58,12 @@ public:
     void applyCursorClip(bool enable);
     void clearModifierState();
 
+    // True when this instance is the screen the operator is actually on — our window is foreground,
+    // or the pointer is over it. Each instance answers this for ITSELF when the take-back broadcast
+    // arrives: whoever claims the operator toggles, everyone else pauses. Public because the answer
+    // is needed on the UI thread (Application::windowProc), not just inside the hook.
+    [[nodiscard]] bool isOperatorsInstance() const;
+
     // While suspended (the agent holds an automation session), physical input is not
     // forwarded to the target — only injected input flows. Thread-safe.
     void setForwardingSuspended(bool suspended) { forwardingSuspended_.store(suspended, std::memory_order_release); }
@@ -72,6 +83,18 @@ public:
         pauseReqShift_.store(shift, std::memory_order_release);
         pauseReqAlt_.store(alt, std::memory_order_release);
         pauseReqWin_.store(win, std::memory_order_release);
+    }
+
+    // The hand-back gesture (default Ctrl+Alt+B). Must use a DIFFERENT non-modifier key from the
+    // reclaim, not reclaim+Shift: the reclaim tolerates extra modifiers by design, so a
+    // Shift-based hand-back would be indistinguishable from a reclaim with Shift held.
+    void setResumeHotkey(UINT vk, bool ctrl, bool shift, bool alt, bool win)
+    {
+        resumeHotkeyVk_.store(vk, std::memory_order_release);
+        resumeReqCtrl_.store(ctrl, std::memory_order_release);
+        resumeReqShift_.store(shift, std::memory_order_release);
+        resumeReqAlt_.store(alt, std::memory_order_release);
+        resumeReqWin_.store(win, std::memory_order_release);
     }
 
     // ---- Injection API (driven by the IPC automation session) ---------------
@@ -113,10 +136,6 @@ private:
     // consume them), so the take-back never depends on GetAsyncKeyState — which goes blind to
     // modifiers the capture swallows while the cursor is over the video.
     void trackPauseModifiers(WPARAM wParam, const KBDLLHOOKSTRUCT& data);
-    // True when this instance is the screen the operator is actually on — our window is foreground,
-    // or the cursor sits over our captured video. Used to route the take-back to the right instance
-    // when several are running; a false answer is not "ignore the press" but "broadcast it".
-    [[nodiscard]] bool isOperatorsInstance() const;
     static bool shouldConsumeKeyboard(const KBDLLHOOKSTRUCT& data);
     static bool shouldBlockMouse(const MSLLHOOKSTRUCT& data, WPARAM wParam);
 
@@ -164,6 +183,12 @@ private:
     std::atomic<bool> pauseReqShift_{false};
     std::atomic<bool> pauseReqAlt_{true};
     std::atomic<bool> pauseReqWin_{false};
+    // Hand-back hotkey config (default Ctrl+Alt+B); see setResumeHotkey for why it is a separate key.
+    std::atomic<UINT> resumeHotkeyVk_{'B'};
+    std::atomic<bool> resumeReqCtrl_{true};
+    std::atomic<bool> resumeReqShift_{false};
+    std::atomic<bool> resumeReqAlt_{true};
+    std::atomic<bool> resumeReqWin_{false};
     // Physical modifier state for the take-back, tracked from the hook's own key events (see
     // trackPauseModifiers) — reliable regardless of cursor position, unlike GetAsyncKeyState.
     std::atomic<bool> pauseModCtrl_{false};

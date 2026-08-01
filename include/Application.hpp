@@ -46,7 +46,9 @@ public:
     IpcInjectResult ipcInjectKeyboard(const IpcKeyboardAction& action) override;
 
     // The configured take-back hotkey as a readable label (e.g. "Ctrl+Shift+P"), for the banner.
-    std::string pauseHotkeyLabel() const;
+    std::string pauseHotkeyLabel() const;   // the reclaim gesture, e.g. "Ctrl+Alt+N"
+    std::string resumeHotkeyLabel() const;  // the hand-back gesture, e.g. "Ctrl+Alt+B"
+    std::string hotkeyLabel(const HotkeyConfig& h) const;
 
 private:
     friend class OverlayUI;
@@ -166,6 +168,8 @@ private:
     void toggleSessionPauseFromHost();  // operator take-back/hand-back hotkey (UI thread)
     // Pause-only counterpart, driven by the cross-instance take-back broadcast. Never resumes.
     void pauseSessionFromHost();
+    // Resume-only counterpart (the hand-back gesture), on the operator's own screen. Never pauses.
+    void resumeSessionFromHost();
     IpcSessionInfo sessionInfoLocked() const;  // build info while holding sessionMutex_
     std::mutex sessionMutex_;
     IpcSessionState sessionState_ = IpcSessionState::Idle;
