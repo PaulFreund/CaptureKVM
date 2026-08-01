@@ -19,6 +19,7 @@ add_executable(pckvm
     src/MicrophoneCapture.cpp
     src/AudioPlayback.cpp
     src/OverlayUI.cpp
+    src/IpcServer.cpp
     third_party/imgui/imgui.cpp
     third_party/imgui/imgui_draw.cpp
     third_party/imgui/imgui_tables.cpp
@@ -30,12 +31,15 @@ add_executable(pckvm
 target_include_directories(pckvm
     PRIVATE
         include
+        third_party
         third_party/imgui
         third_party/imgui/backends
 )
 
 if(MSVC)
-    target_compile_options(pckvm PRIVATE /permissive- /Zc:__cplusplus /MP)
+    # /utf-8: treat source (and narrow execution charset) as UTF-8, so the layout tables in
+    # InputCapture.cpp can use literal characters (umlauts, EUR, etc.) portably.
+    target_compile_options(pckvm PRIVATE /permissive- /Zc:__cplusplus /MP /utf-8)
     target_compile_definitions(pckvm PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 endif()
 
@@ -57,6 +61,31 @@ target_link_libraries(pckvm
         setupapi
         propsys
         mmdevapi
+        windowscodecs
+        advapi32
+        runtimeobject  # WinRT activation (Windows.Media.Ocr / get-text)
 )
 
 set_target_properties(pckvm PROPERTIES WIN32_EXECUTABLE TRUE)
+
+# -----------------------------------------------------------------------------
+# pckvmctl — command-line client that talks to a running pckvm over the named
+# pipe. A console app (writes JSON to stdout), separate from the GUI pckvm, with
+# a minimal link surface. Shares the protocol header in include/.
+# -----------------------------------------------------------------------------
+add_executable(pckvmctl
+    tools/pckvmctl/main.cpp
+)
+
+target_include_directories(pckvmctl
+    PRIVATE
+        include
+        third_party
+)
+
+if(MSVC)
+    target_compile_options(pckvmctl PRIVATE /permissive- /Zc:__cplusplus /MP)
+    target_compile_definitions(pckvmctl PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+endif()
+
+target_link_libraries(pckvmctl PRIVATE advapi32 shell32)

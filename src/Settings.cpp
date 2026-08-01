@@ -172,6 +172,24 @@ namespace
         return false;
     }
 
+    bool tryParseInt(const std::string& content, const std::string& key, int& value)
+    {
+        const std::string raw = extractRawValue(content, key);
+        if (raw.empty())
+        {
+            return false;
+        }
+        try
+        {
+            value = std::stoi(raw);
+            return true;
+        }
+        catch (...)
+        {
+            return false;
+        }
+    }
+
     bool tryParseUInt(const std::string& content, const std::string& key, unsigned int& value)
     {
         const std::string raw = extractRawValue(content, key);
@@ -216,9 +234,9 @@ namespace
         return true;
     }
 
-    void parseMenuHotkey(const std::string& content, HotkeyConfig& hotkey)
+    void parseHotkey(const std::string& content, const char* keyName, HotkeyConfig& hotkey)
     {
-        const std::string key = makeQuotedKey("menuHotkey");
+        const std::string key = makeQuotedKey(keyName);
         auto pos = content.find(key);
         if (pos == std::string::npos)
         {
@@ -342,6 +360,34 @@ HotkeyConfig SettingsManager::defaultMenuHotkey()
     return config;
 }
 
+HotkeyConfig SettingsManager::defaultPauseHotkey()
+{
+    HotkeyConfig config;
+    config.virtualKey = 'N';
+    config.chordVirtualKey = 0;
+    config.requireCtrl = true;
+    config.requireRightCtrl = false;
+    config.requireShift = false;
+    config.requireAlt = true;     // Ctrl+Alt+N (Ctrl+Alt+P collides with SINA)
+    config.requireWin = false;
+    return config;
+}
+
+HotkeyConfig SettingsManager::defaultResumeHotkey()
+{
+    HotkeyConfig config;
+    config.virtualKey = 'B';      // Ctrl+Alt+B — "back". A separate KEY, not reclaim+Shift.
+    config.chordVirtualKey = 0;
+    config.requireCtrl = true;
+    config.requireRightCtrl = false;
+    config.requireShift = false;
+    config.requireAlt = true;
+    config.requireWin = false;
+    // German/QWERTZ note: AltGr arrives as Ctrl+Alt, so a Ctrl+Alt hotkey whose key carries an
+    // AltGr glyph can be triggered by ordinary typing. 'B' has none (nor does the reclaim's 'N').
+    return config;
+}
+
 std::filesystem::path SettingsManager::determineSettingsPath()
 {
     wchar_t buffer[MAX_PATH];
@@ -406,7 +452,35 @@ AppSettings SettingsManager::load()
             settings.videoAspectMode = legacyForceAspect ? VideoAspectMode::Maintain : VideoAspectMode::Stretch;
         }
     }
-    parseMenuHotkey(content, settings.menuHotkey);
+    tryParseBool(content, "keepAliveEnabled", settings.keepAliveEnabled);
+    tryParseUInt(content, "keepAliveIntervalSeconds", settings.keepAliveIntervalSeconds);
+    if (settings.keepAliveIntervalSeconds == 0) {
+        settings.keepAliveIntervalSeconds = 60;
+    }
+    tryParseString(content, "instanceName", settings.instanceName);
+    tryParseString(content, "purpose", settings.purpose);
+    tryParseString(content, "targetLayout", settings.targetLayout);
+    if (settings.targetLayout.empty()) {
+        settings.targetLayout = "de";
+    }
+    tryParseBool(content, "remoteControlEnabled", settings.remoteControlEnabled);
+    tryParseBool(content, "bridgeAbsoluteMouse", settings.bridgeAbsoluteMouse);
+    tryParseUInt(content, "injectReportDelayMs", settings.injectReportDelayMs);
+    // Absent from older settings files: fall back to injectReportDelayMs so an un-migrated
+    // instance keeps exactly its current pacing rather than silently speeding up.
+    settings.injectMoveDelayMs = settings.injectReportDelayMs;
+    tryParseUInt(content, "injectMoveDelayMs", settings.injectMoveDelayMs);
+    parseHotkey(content, "menuHotkey", settings.menuHotkey);
+    parseHotkey(content, "pauseHotkey", settings.pauseHotkey);
+    if (settings.pauseHotkey.virtualKey == 0)
+    {
+        settings.pauseHotkey = defaultPauseHotkey();  // absent in older settings files
+    }
+    parseHotkey(content, "resumeHotkey", settings.resumeHotkey);
+    if (settings.resumeHotkey.virtualKey == 0)
+    {
+        settings.resumeHotkey = defaultResumeHotkey();  // absent in older settings files
+    }
 
     const bool legacyMenuHotkey =
         settings.menuHotkey.virtualKey == VK_INSERT &&
@@ -463,6 +537,15 @@ void SettingsManager::save(const AppSettings& settings) const
     file << "  \"videoPreferredHeight\": " << settings.videoPreferredHeight << ",\n";
     file << "  \"videoAllowResizing\": " << (settings.videoAllowResizing ? "true" : "false") << ",\n";
     file << "  \"videoAspectMode\": " << static_cast<unsigned int>(settings.videoAspectMode) << ",\n";
+    file << "  \"keepAliveEnabled\": " << (settings.keepAliveEnabled ? "true" : "false") << ",\n";
+    file << "  \"keepAliveIntervalSeconds\": " << settings.keepAliveIntervalSeconds << ",\n";
+    file << "  \"instanceName\": \"" << escapeJson(settings.instanceName) << "\",\n";
+    file << "  \"purpose\": \"" << escapeJson(settings.purpose) << "\",\n";
+    file << "  \"targetLayout\": \"" << escapeJson(settings.targetLayout) << "\",\n";
+    file << "  \"remoteControlEnabled\": " << (settings.remoteControlEnabled ? "true" : "false") << ",\n";
+    file << "  \"bridgeAbsoluteMouse\": " << (settings.bridgeAbsoluteMouse ? "true" : "false") << ",\n";
+    file << "  \"injectReportDelayMs\": " << settings.injectReportDelayMs << ",\n";
+    file << "  \"injectMoveDelayMs\": " << settings.injectMoveDelayMs << ",\n";
     file << "  \"menuHotkey\": {\n";
     file << "    \"virtualKey\": \"VK_0x";
     file << std::uppercase << std::hex << std::setw(2) << std::setfill('0') << settings.menuHotkey.virtualKey;
@@ -475,6 +558,32 @@ void SettingsManager::save(const AppSettings& settings) const
     file << "    \"requireShift\": " << (settings.menuHotkey.requireShift ? "true" : "false") << ",\n";
     file << "    \"requireAlt\": " << (settings.menuHotkey.requireAlt ? "true" : "false") << ",\n";
     file << "    \"requireWin\": " << (settings.menuHotkey.requireWin ? "true" : "false") << "\n";
+    file << "  },\n";
+    file << "  \"pauseHotkey\": {\n";
+    file << "    \"virtualKey\": \"VK_0x";
+    file << std::uppercase << std::hex << std::setw(2) << std::setfill('0') << settings.pauseHotkey.virtualKey;
+    file << std::nouppercase << std::dec << std::setfill(' ') << "\",\n";
+    file << "    \"chordVirtualKey\": \"VK_0x";
+    file << std::uppercase << std::hex << std::setw(2) << std::setfill('0') << settings.pauseHotkey.chordVirtualKey;
+    file << std::nouppercase << std::dec << std::setfill(' ') << "\",\n";
+    file << "    \"requireCtrl\": " << (settings.pauseHotkey.requireCtrl ? "true" : "false") << ",\n";
+    file << "    \"requireRightCtrl\": " << (settings.pauseHotkey.requireRightCtrl ? "true" : "false") << ",\n";
+    file << "    \"requireShift\": " << (settings.pauseHotkey.requireShift ? "true" : "false") << ",\n";
+    file << "    \"requireAlt\": " << (settings.pauseHotkey.requireAlt ? "true" : "false") << ",\n";
+    file << "    \"requireWin\": " << (settings.pauseHotkey.requireWin ? "true" : "false") << "\n";
+    file << "  },\n";
+    file << "  \"resumeHotkey\": {\n";
+    file << "    \"virtualKey\": \"VK_0x";
+    file << std::uppercase << std::hex << std::setw(2) << std::setfill('0') << settings.resumeHotkey.virtualKey;
+    file << std::nouppercase << std::dec << std::setfill(' ') << "\",\n";
+    file << "    \"chordVirtualKey\": \"VK_0x";
+    file << std::uppercase << std::hex << std::setw(2) << std::setfill('0') << settings.resumeHotkey.chordVirtualKey;
+    file << std::nouppercase << std::dec << std::setfill(' ') << "\",\n";
+    file << "    \"requireCtrl\": " << (settings.resumeHotkey.requireCtrl ? "true" : "false") << ",\n";
+    file << "    \"requireRightCtrl\": " << (settings.resumeHotkey.requireRightCtrl ? "true" : "false") << ",\n";
+    file << "    \"requireShift\": " << (settings.resumeHotkey.requireShift ? "true" : "false") << ",\n";
+    file << "    \"requireAlt\": " << (settings.resumeHotkey.requireAlt ? "true" : "false") << ",\n";
+    file << "    \"requireWin\": " << (settings.resumeHotkey.requireWin ? "true" : "false") << "\n";
     file << "  }\n";
     file << "}\n";
 }

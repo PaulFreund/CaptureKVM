@@ -30,6 +30,8 @@ public:
     void publishMicrophoneSamples(const std::uint8_t* data, std::size_t byteCount);
 
     [[nodiscard]] bool isRunning() const noexcept { return running_.load(std::memory_order_acquire); }
+    // True while the serial port is actually open (not merely while the worker runs).
+    [[nodiscard]] bool isConnected() const noexcept { return connected_.load(std::memory_order_acquire); }
 
 private:
     static constexpr unsigned int kDefaultBaudRate = 6000000;
@@ -60,6 +62,7 @@ private:
     std::size_t totalQueued_ = 0;
     std::thread worker_;
     std::atomic<bool> running_{false};
+    std::atomic<bool> connected_{false};
     bool exitRequested_ = false;
     bool portDirty_ = false;
     HANDLE portHandle_ = INVALID_HANDLE_VALUE;

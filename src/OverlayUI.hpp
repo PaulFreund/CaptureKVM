@@ -42,6 +42,7 @@ private:
     void refreshDeviceLists(Application& app);
     void refreshVideoModes(Application& app);
     void drawMenuWindow(Application& app);
+    void drawSessionBanner(Application& app);  // "Claude is driving" / "paused" bar, always on
 
     HWND hwnd_ = nullptr;
     bool initialized_ = false;

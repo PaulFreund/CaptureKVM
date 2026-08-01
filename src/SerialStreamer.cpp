@@ -29,6 +29,8 @@ namespace
     constexpr unsigned int kTargetVidAlt = 0x1A86;
     constexpr unsigned int kTargetPidAlt = 0x55D3;
     constexpr wchar_t kTargetDescriptionAlt[] = L"USB Single Serial";
+    constexpr unsigned int kTargetVidAlt2 = 0x1A86;
+    constexpr unsigned int kTargetPidAlt2 = 0x7523; // CH340
     constexpr std::uint8_t kFrameSync0 = 0xD5;
     constexpr std::uint8_t kFrameSync1 = 0xAA;
     constexpr std::uint8_t kTypeKeyboard = 0x01;
@@ -562,31 +564,12 @@ bool SerialStreamer::openDeviceLocked()
     if (handle == INVALID_HANDLE_VALUE)
     {
         logSerial("[Serial] Failed to open port '" + narrow(portName) + "' (error " + std::to_string(GetLastError()) + ")");
-        if (!preferredPortName_.empty())
-        {
-            const std::wstring fallback = findPortName();
-            if (!fallback.empty() && fallback != portName)
-            {
-                logSerial("[Serial] Falling back to auto-detected port '" + narrow(fallback) + "'");
-                portName = fallback;
-                std::wstring devicePathFallback = fallback;
-                if (devicePathFallback.rfind(L"\\.\\", 0) != 0)
-                {
-                    devicePathFallback = L"\\.\\" + devicePathFallback;
-                }
-                handle = CreateFileW(devicePathFallback.c_str(),
-                                    GENERIC_WRITE,
-                                    0,
-                                    nullptr,
-                                    OPEN_EXISTING,
-                                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH,
-                                    nullptr);
-            }
-        }
-        if (handle == INVALID_HANDLE_VALUE)
-        {
-            return false;
-        }
+        // Deliberately no auto-detect fallback: if the port is pinned (preferredPortName_)
+        // we must retry that same port, never silently jump to a different bridge — that
+        // could drive the wrong (possibly sensitive) target and would defeat using a dead
+        // port as a safe no-op. When the name was auto-detected (no pin), retrying re-runs
+        // findPortName on the next pass anyway.
+        return false;
     }
 
     SetupComm(handle, 4096, 4096);
@@ -633,6 +616,7 @@ bool SerialStreamer::openDeviceLocked()
 
     portHandle_ = handle;
     currentPortName_ = portName;
+    connected_.store(true, std::memory_order_release);
 
     logSerial("[Serial] Connected to " + narrow(portName) + " with " + std::to_string(baudRate_) + " baud");
     return true;
@@ -647,6 +631,7 @@ void SerialStreamer::closeDeviceLocked()
         portHandle_ = INVALID_HANDLE_VALUE;
         logSerial("[Serial] Disconnected from serial bridge");
     }
+    connected_.store(false, std::memory_order_release);
     currentPortName_.clear();
 }
 
@@ -678,6 +663,8 @@ std::wstring SerialStreamer::findPortName() const
     const std::wstring pidEsp = makePidToken(kTargetPid);
     const std::wstring vidAlt = makeVidToken(kTargetVidAlt);
     const std::wstring pidAlt = makePidToken(kTargetPidAlt);
+    const std::wstring vidAlt2 = makeVidToken(kTargetVidAlt2);
+    const std::wstring pidAlt2 = makePidToken(kTargetPidAlt2);
 
     SP_DEVINFO_DATA deviceData{};
     deviceData.cbSize = sizeof(deviceData);
@@ -746,7 +733,8 @@ std::wstring SerialStreamer::findPortName() const
                         std::wstring idLower = toLower(id);
                         const bool espMatch = idLower.find(vidEsp) != std::wstring::npos && idLower.find(pidEsp) != std::wstring::npos;
                         const bool altMatch = idLower.find(vidAlt) != std::wstring::npos && idLower.find(pidAlt) != std::wstring::npos;
-                        if (espMatch || altMatch)
+                        const bool alt2Match = idLower.find(vidAlt2) != std::wstring::npos && idLower.find(pidAlt2) != std::wstring::npos;
+                        if (espMatch || altMatch || alt2Match)
                         {
                             matches = true;
                             break;
